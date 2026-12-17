@@ -1,0 +1,239 @@
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
+import { DatabaseSync } from 'node:sqlite'
+import products from './products.js'
+
+mkdirSync('data', { recursive: true })
+const db = new DatabaseSync(process.env.DB_PATH || 'data/shop.db')
+const sql = (query) => db.prepare(query)
+db.exec(`
+ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, name TEXT, hash TEXT, role TEXT DEFAULT 'customer');
+ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER, expires INTEGER);
+ CREATE TABLE IF NOT EXISTS goods(id INTEGER PRIMARY KEY, price INTEGER, stock INTEGER);
+ CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, user INTEGER, date INTEGER, items TEXT, total INTEGER, status TEXT);
+`)
+const random = () => randomBytes(32).toString('hex')
+const derive = promisify(scrypt)
+async function encrypt(password, salt = random()) {
+  return salt + ':' + (await derive(password, salt, 64)).toString('hex')
+}
+if (!sql('SELECT id FROM users WHERE role=?').get('admin')) {
+  sql('INSERT INTO users(email,name,hash,role) VALUES(?,?,?,?)').run(
+    'admin@vysota.local',
+    'Администратор',
+    await encrypt(process.env.ADMIN_PASSWORD || 'Summit-2026'),
+    'admin',
+  )
+}
+for (const p of products) sql('INSERT OR IGNORE INTO goods VALUES(?,?,?)').run(p.id, p.price, 20)
+const catalog = () => products.map((p) => ({ ...p, ...sql('SELECT * FROM goods WHERE id=?').get(p.id) }))
+const statuses = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён']
+function requireThat(ok, message, code = 400) {
+  if (!ok) throw Object.assign(new Error(message), { code })
+}
+function transaction(fn) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+function placeOrder(user, items) {
+  requireThat(Array.isArray(items) && items.length && items.length <= 80, 'Проверьте корзину')
+  const goods = catalog()
+  let total = 0
+  const lines = items.map((item) => {
+    const p = goods.find((p) => p.id === item?.id)
+    requireThat(
+      p && p.sizes.includes(item.size) && Number.isInteger(item.qty) && item.qty > 0,
+      'Проверьте состав заказа',
+    )
+    requireThat(p.price === item.price, 'Цена изменилась. Обновите страницу и проверьте заказ.', 409)
+    requireThat(
+      sql('UPDATE goods SET stock=stock-? WHERE id=? AND stock>=?').run(item.qty, p.id, item.qty)
+        .changes,
+      p.name + ' — недостаточно товара. Обновите страницу.',
+      409,
+    )
+    total += p.price * item.qty
+    return { id: p.id, name: p.name, size: item.size, qty: item.qty, price: p.price }
+  })
+  const id = sql('INSERT INTO orders(user,date,items,total,status) VALUES(?,?,?,?,?)').run(
+    user.id,
+    Date.now(),
+    JSON.stringify(lines),
+    total,
+    statuses[0],
+  ).lastInsertRowid
+  return { id, products: catalog() }
+}
+async function api(req, res) {
+  const token = req.headers.cookie?.match(/(?:^|; *)vysota=([a-f0-9]{64})/)?.[1] || ''
+  const user =
+    sql(
+      'SELECT id,email,name,role FROM users JOIN sessions ON users.id=sessions.user WHERE token=? AND expires>?',
+    ).get(token, Date.now()) || null
+  const admin = user?.role === 'admin'
+  const path = req.url
+  if (req.method === 'GET') {
+    if (path === '/api/shop') return { user, products: catalog(), statuses }
+    requireThat(user, 'Войдите в аккаунт', 401)
+    if (path === '/api/orders') {
+      const query = 'SELECT orders.*,email,name FROM orders JOIN users ON user=users.id '
+      return sql(query + (admin ? '' : 'WHERE user=? ') + 'ORDER BY orders.id DESC')
+        .all(...(admin ? [] : [user.id]))
+        .map((o) => ({ ...o, items: JSON.parse(o.items) }))
+    }
+    requireThat(false, 'Не найдено', 404)
+  }
+  requireThat(
+    req.method === 'POST' &&
+      req.headers['content-type'] === 'application/json' &&
+      (!req.headers.origin || new URL(req.headers.origin).host === req.headers.host),
+    'Запрос отклонён',
+    403,
+  )
+  let body = ''
+  req.setEncoding('utf8')
+  for await (const chunk of req) {
+    body += chunk
+    requireThat(body.length <= 24000, 'Слишком большой запрос')
+  }
+  let data
+  try {
+    data = JSON.parse(body)
+  } catch {}
+  requireThat(data && typeof data === 'object', 'Неверный запрос')
+  const cookie = (value, age) =>
+    res.setHeader(
+      'Set-Cookie',
+      'vysota=' + value + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + age,
+    )
+  if (path === '/api/logout') {
+    sql('DELETE FROM sessions WHERE token=?').run(token)
+    cookie('', 0)
+    return {}
+  }
+  if (path === '/api/login' || path === '/api/register') {
+    const email = String(data.email || '')
+        .trim()
+        .toLowerCase(),
+      password = data.password
+    requireThat(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 120, 'Проверьте адрес почты')
+    requireThat(
+      typeof password === 'string' && password.length >= 8 && password.length <= 128,
+      'Пароль должен содержать от 8 до 128 символов',
+    )
+    if (path === '/api/register') {
+      const name = String(data.name || '').trim()
+      requireThat(name.length > 0 && name.length <= 60, 'Введите имя')
+      requireThat(
+        sql('INSERT OR IGNORE INTO users(email,name,hash) VALUES(?,?,?)').run(
+          email,
+          name,
+          await encrypt(password),
+        ).changes,
+        'Эта почта уже зарегистрирована',
+        409,
+      )
+    } else {
+      const account = sql('SELECT hash FROM users WHERE email=?').get(email)
+      const hash = await encrypt(password, account?.hash.split(':')[0])
+      requireThat(
+        account && timingSafeEqual(Buffer.from(account.hash), Buffer.from(hash)),
+        'Неверная почта или пароль',
+        400,
+      )
+    }
+    const profile = sql('SELECT id,email,name,role FROM users WHERE email=?').get(email)
+    const key = random()
+    sql('DELETE FROM sessions WHERE token=? OR expires<=?').run(token, Date.now())
+    sql('INSERT INTO sessions VALUES(?,?,?)').run(key, profile.id, Date.now() + 604800000)
+    cookie(key, 604800)
+    return profile
+  }
+  requireThat(user, 'Войдите в аккаунт', 401)
+  if (path === '/api/orders') return transaction(() => placeOrder(user, data.items))
+  requireThat(admin, 'Доступ только для администратора', 403)
+  const { id, price, stock, status } = data
+  requireThat(Number.isInteger(id), 'Укажите номер')
+  if (path === '/api/goods') {
+    requireThat(
+      Number.isInteger(price) &&
+        price > 0 &&
+        price <= 999999 &&
+        Number.isInteger(stock) &&
+        stock >= 0 &&
+        stock <= 9999,
+      'Проверьте цену и остаток',
+    )
+    requireThat(
+      sql('UPDATE goods SET price=?,stock=? WHERE id=?').run(price, stock, id).changes,
+      'Товар не найден',
+      404,
+    )
+    return catalog()
+  }
+  if (path === '/api/status')
+    return transaction(() => {
+      const order = sql('SELECT * FROM orders WHERE id=?').get(id)
+      requireThat(
+        order && statuses.includes(status) && !statuses.slice(-2).includes(order.status),
+        'Нельзя изменить статус заказа',
+      )
+      if (status === 'Отменён')
+        for (const line of JSON.parse(order.items))
+          sql('UPDATE goods SET stock=stock+? WHERE id=?').run(line.qty, line.id)
+      sql('UPDATE orders SET status=? WHERE id=?').run(status, id)
+      return catalog()
+    })
+  requireThat(false, 'Не найдено', 404)
+}
+const types = {
+  html: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  svg: 'image/svg+xml',
+  woff2: 'font/woff2',
+  webp: 'image/webp',
+  txt: 'text/plain',
+}
+const server = createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+  )
+  try {
+    if (req.url.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store')
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      res.end(JSON.stringify(await api(req, res)))
+    } else {
+      const file = req.url === '/' ? '/index.html' : req.url.split('?')[0]
+      requireThat(/^\/(assets\/)?[a-z0-9-]+\.[a-z0-9]+$/.test(file), 'Не найдено', 404)
+      const content = await readFile(new URL('./public' + file, import.meta.url))
+      res.setHeader('Content-Type', types[file.split('.').pop()] || 'application/octet-stream')
+      res.end(content)
+    }
+  } catch (e) {
+    const code = Number.isInteger(e.code) ? e.code : e.code === 'ENOENT' ? 404 : 500
+    if (code === 500) console.error(e)
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(
+      JSON.stringify({
+        error: code === 500 ? 'Ошибка сервера' : code === 404 ? 'Не найдено' : e.message,
+      }),
+    )
+  }
+})
+server.listen(Number(process.env.PORT ?? 4178), '127.0.0.1', () =>
+  console.log('http://127.0.0.1:' + server.address().port),
+)
