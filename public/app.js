@@ -1,7 +1,8 @@
-import { activeOrders, downloadOrders, pickupPoint } from './order-export.js'
+import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
+import { salePrice } from './pricing.js'
 
 const $ = (s) => document.querySelector(s)
-const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=2') : null
+const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=3') : null
 const main = $('main'),
   dialog = $('dialog')
 const money = (n) => n.toLocaleString('ru-RU') + ' ₽'
@@ -172,13 +173,7 @@ function grid(goods) {
   return `<div class="grid">${goods
     .map((p, i) => {
       const sale = p.oldPrice > p.price
-      const tag = !p.stock
-        ? 'Нет в наличии'
-        : sale
-          ? '−' + Math.round(100 - (p.price / p.oldPrice) * 100) + '%'
-          : p.fresh
-            ? 'Новинка'
-            : ''
+      const tag = !p.stock ? 'Нет в наличии' : sale ? '−' + p.discount + '%' : p.fresh ? 'Новинка' : ''
       return `<article style="--delay:${(i % 4) * 55}ms">
  <button class="open" data-do="product:${p.id}"><div class="photo">
  ${tag ? `<span class="tag ${sale && p.stock ? 'sale' : ''}">${tag}</span>` : ''}
@@ -347,16 +342,19 @@ function dashboard(tab) {
  <div id="panel"></div></section>`
   const panel = $('#panel')
   if (admin() && tab === 'goods') {
-    panel.innerHTML = products
-      .map(
-        (p) => `<form class="edit" data-form="goods">
+    panel.innerHTML =
+      '<p>Укажите скидку от 1 до 99%. Чтобы снять скидку, введите 0 и сохраните товар.</p>' +
+      products
+        .map(
+          (p) => `<form class="edit" data-form="goods">
   <input name="id" value="${p.id}" type="hidden">
-  <div class="mini"><img src="assets/${p.id}.webp" alt="">${p.name}</div>
-  <label>Цена, ₽<input name="price" type="number" value="${p.price}" min="1" max="999999" required></label>
+  <div class="mini"><img src="assets/${p.id}.webp" alt=""><div>${p.name}<output aria-live="polite">На витрине · ${money(p.price)}</output></div></div>
+  <label>Базовая цена, ₽<input name="price" type="number" value="${p.oldPrice || p.price}" min="1" max="999999" required></label>
+  <label>Скидка, %<input name="discount" type="number" value="${p.discount}" min="0" max="99" required></label>
   <label>Остаток, шт.<input name="stock" type="number" value="${p.stock}" min="0" max="9999" required></label>
   <button class="pill">Сохранить</button></form>`,
-      )
-      .join('')
+        )
+        .join('')
     return
   }
   api(admin() ? 'admin/orders' : 'orders')
@@ -517,6 +515,23 @@ dialog.addEventListener('click', (e) => {
   )
     dialog.close()
 })
+document.addEventListener('input', (e) => {
+  const form = e.target.closest('.edit')
+  if (!form) return
+  const fields = form.elements
+  const price = salePrice(
+    product(fields.namedItem('id').value),
+    fields.price.valueAsNumber,
+    fields.discount.valueAsNumber,
+  )
+  fields.discount.setCustomValidity(
+    price === null && fields.price.validity.valid
+      ? 'Проверьте скидку. Итоговая цена должна измениться хотя бы на 1 ₽ и остаться положительной.'
+      : '',
+  )
+  form.querySelector('output').textContent =
+    price === null ? 'Проверьте цену и скидку' : 'На витрине · ' + money(price)
+})
 document.addEventListener('submit', async (e) => {
   e.preventDefault()
   const form = e.target,
@@ -567,7 +582,12 @@ document.addEventListener('submit', async (e) => {
       notify('Заказ № ' + result.id + ' оформлен')
     }
     if (action === 'goods') {
-      products = await api('goods', { id: +data.id, price: +data.price, stock: +data.stock })
+      products = await api('goods', {
+        id: +data.id,
+        price: +data.price,
+        discount: +data.discount,
+        stock: +data.stock,
+      })
       notify('Изменения сохранены')
     }
   } catch (e) {

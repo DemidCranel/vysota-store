@@ -6,6 +6,7 @@ import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import products from './public/products.js'
+import { goodsUpdate, withPricing } from './public/pricing.js'
 
 mkdirSync('data', { recursive: true })
 const db = new DatabaseSync(process.env.DB_PATH || 'data/shop.db')
@@ -29,8 +30,14 @@ if (!sql('SELECT id FROM users WHERE role=?').get('admin')) {
     'admin',
   )
 }
-for (const p of products) sql('INSERT OR IGNORE INTO goods VALUES(?,?,?)').run(p.id, p.price, 20)
-const catalog = () => products.map((p) => ({ ...p, ...sql('SELECT * FROM goods WHERE id=?').get(p.id) }))
+const columns = sql('PRAGMA table_info(goods)').all()
+for (const column of ['oldPrice', 'discount']) {
+  if (!columns.some((c) => c.name === column)) db.exec(`ALTER TABLE goods ADD COLUMN ${column} INTEGER`)
+}
+for (const p of products)
+  sql('INSERT OR IGNORE INTO goods(id,price,stock) VALUES(?,?,?)').run(p.id, p.price, 20)
+const catalog = () =>
+  products.map((p) => withPricing(p, sql('SELECT * FROM goods WHERE id=?').get(p.id)))
 const statuses = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён']
 function requireThat(ok, message, code = 400) {
   if (!ok) throw Object.assign(new Error(message), { code })
@@ -64,7 +71,15 @@ function placeOrder(user, items) {
       409,
     )
     total += p.price * item.qty
-    return { id: p.id, name: p.name, size: item.size, qty: item.qty, price: p.price }
+    return {
+      id: p.id,
+      name: p.name,
+      size: item.size,
+      qty: item.qty,
+      price: p.price,
+      basePrice: p.oldPrice || p.price,
+      discount: p.discount,
+    }
   })
   const id = sql('INSERT INTO orders(user,date,items,total,status) VALUES(?,?,?,?,?)').run(
     user.id,
@@ -164,22 +179,19 @@ async function api(req, res) {
   requireThat(user, 'Войдите в аккаунт', 401)
   if (path === '/api/orders') return transaction(() => placeOrder(user, data.items))
   requireThat(admin, 'Доступ только для администратора', 403)
-  const { id, price, stock, status } = data
+  const { id, status } = data
   requireThat(Number.isInteger(id), 'Укажите номер')
   if (path === '/api/goods') {
-    requireThat(
-      Number.isInteger(price) &&
-        price > 0 &&
-        price <= 999999 &&
-        Number.isInteger(stock) &&
-        stock >= 0 &&
-        stock <= 9999,
-      'Проверьте цену и остаток',
-    )
-    requireThat(
-      sql('UPDATE goods SET price=?,stock=? WHERE id=?').run(price, stock, id).changes,
-      'Товар не найден',
-      404,
+    const current = catalog().find((p) => p.id === id)
+    requireThat(current, 'Товар не найден', 404)
+    const update = goodsUpdate(current, data)
+    requireThat(update, 'Проверьте цену, скидку и остаток')
+    sql('UPDATE goods SET price=?, oldPrice=?, discount=?, stock=? WHERE id=?').run(
+      update.price,
+      update.oldPrice,
+      update.discount,
+      update.stock,
+      id,
     )
     return catalog()
   }

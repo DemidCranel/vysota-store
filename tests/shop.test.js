@@ -119,6 +119,29 @@ test('Регистрация, роли, заказы и остатки', async (
   await admin('status', { id, status: 'Отменён' })
   await admin('status', { id, status: 'Отменён' }, 400)
   assert.equal(await stock(), 3)
+  for (const discount of [100, -1, 1.5]) {
+    await admin('goods', { ...update, discount }, 400)
+  }
+  const original = (await admin('shop')).products[1]
+  const stable = await admin('goods', {
+    id: 2,
+    price: original.oldPrice,
+    discount: original.discount,
+    stock: 9,
+  })
+  assert.equal(stable[1].price, original.price)
+  const sale = await admin('goods', { ...update, discount: 25 })
+  assert.equal(sale[0].price, 750)
+  assert.equal(sale[0].oldPrice, 1000)
+  await buyer('orders', { items: [line] }, 409)
+  await buyer('orders', { items: [{ ...line, price: 750 }] })
+  const normal = await admin('goods', { ...update, stock: 1, discount: 0 })
+  assert.equal(normal[0].price, 1000)
+  assert.equal(normal[0].oldPrice, 0)
+  const orders = await buyer('orders')
+  assert.equal(orders[0].total, 1500)
+  assert.equal(orders[0].items[0].discount, 25)
+  assert.match(orderCsv(orders, normal), /;1000;25;500\r\n/)
   await buyer('logout', {})
   await buyer('orders', undefined, 401)
 })
@@ -144,7 +167,7 @@ test('CSV содержит только активные заказы, цену 
     .trim()
     .split('\r\n')
     .map((line) => line.split(';'))
-  assert.equal(header.length, 20)
+  assert.equal(header.length, 23)
   assert.ok(rows.every((row) => row.length === header.length))
   assert.deepEqual(
     rows.map((row) => row[0]),
