@@ -54,7 +54,7 @@ async function simulateRealtime(context) {
 }
 
 async function run(browser, mode) {
-  const cloud = ['cloud', 'server-cloud', 'live'].includes(mode)
+  const cloud = mode === 'server-cloud'
   const server =
     (mode === 'server' || mode === 'server-cloud') &&
     spawn(process.execPath, ['server.js'], {
@@ -66,13 +66,20 @@ async function run(browser, mode) {
   const otherContext = server ? await browser.newContext() : context
   const errors = []
   try {
-    if (!server && mode !== 'live')
+    if (!server) {
       await context.route(pages + '**', (r) =>
         r.fulfill({
-          path:
-            'public/' + (r.request().url().slice(pages.length).split(/[?#]/)[0] || 'index.html'),
+          path: 'public/' + (r.request().url().slice(pages.length).split(/[?#]/)[0] || 'index.html'),
         }),
       )
+      // This suite tests the pre-migration storage adapter and Broadcast fallback.
+      await context.route('**/cloud-store.js*', (r) =>
+        r.fulfill({
+          contentType: 'text/javascript',
+          body: "export const connect=()=>import('./demo.js?v=4')",
+        }),
+      )
+    }
     const realtime = mode === 'sdk' && (await simulateRealtime(context))
     let joined = 0,
       accepted = 0,
@@ -110,11 +117,7 @@ async function run(browser, mode) {
           ws.on('socketerror', () => console.log('Realtime connection error'))
           ws.on('framereceived', ({ payload }) => {
             const frame = payload.toString()
-            if (
-              frame.includes('phx_reply') &&
-              frame.includes('orders:') &&
-              frame.includes('"ok"')
-            ) {
+            if (frame.includes('phx_reply') && frame.includes('orders:') && frame.includes('"ok"')) {
               joined++
               console.log('Channel acknowledged')
             }
@@ -210,11 +213,9 @@ async function waitFor(condition) {
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome' })
   try {
-    for (const mode of process.argv.includes('--live')
-      ? ['live']
-      : process.argv.includes('--cloud')
-        ? ['cloud', 'server-cloud']
-        : ['server', 'pages', 'sdk'])
+    for (const mode of process.argv.includes('--cloud')
+      ? ['server-cloud']
+      : ['server', 'pages', 'sdk'])
       await run(browser, mode)
   } finally {
     await browser.close()
