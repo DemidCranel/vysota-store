@@ -1,3 +1,5 @@
+import { activeOrders, downloadOrders, pickupPoint } from './order-export.js'
+
 const $ = (s) => document.querySelector(s)
 const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js') : null
 const main = $('main'),
@@ -313,8 +315,7 @@ function add(id, size = '') {
   save()
 }
 const total = () => cart.reduce((sum, item) => sum + product(item.id).price * item.qty, 0)
-const pickup =
-  'Самовывоз из магазина в Москве, ул. Лесная, 12. Ежедневно с 10:00 до 20:00. Оплата при получении.'
+const pickup = `Самовывоз из магазина по адресу ${pickupPoint}. Ежедневно с 10:00 до 20:00. Оплата при получении.`
 function basket(checkout = false) {
   if (checkout && !user) return auth(false, true)
   const rows = cart
@@ -335,6 +336,17 @@ function basket(checkout = false) {
  <button class="switch" data-do="${checkout ? 'cart' : 'close'}">${checkout ? 'Назад в корзину' : 'Продолжить покупки'}</button>`
       : `<div class="empty">В корзине пока ничего нет${catalogLink}</div>`,
   )
+}
+function exportBar(orders) {
+  const active = activeOrders(orders)
+  const sum = active.reduce((amount, order) => amount + order.total, 0)
+  const count = active.length
+    ? `Заказы в работе (${active.length}) · ${money(sum)}`
+    : 'Нет заказов в работе'
+  return `<div class="row export-bar">
+    <div><h3>${count}</h3><p>Новые, в сборке и готовые к выдаче</p></div>
+    <button class="pill" data-do="export" ${active.length ? '' : 'disabled'}>${icon('arrow-down', 19)}Скачать CSV</button>
+  </div>`
 }
 function dashboard(tab) {
   if (!user) {
@@ -363,9 +375,9 @@ function dashboard(tab) {
       .join('')
     return
   }
-  api('orders')
+  api(admin() ? 'admin/orders' : 'orders')
     .then((orders) => {
-      panel.innerHTML =
+      const list =
         orders
           .map(
             (o) => `<section class="order">
@@ -377,6 +389,7 @@ function dashboard(tab) {
   ${!admin() && !statuses.slice(-2).includes(o.status) ? `<p>${pickup}</p>` : ''}</section>`,
           )
           .join('') || `<div class="empty">Заказов пока нет${catalogLink}</div>`
+      panel.innerHTML = (admin() ? exportBar(orders) : '') + list
     })
     .catch((e) => notify(e.message))
 }
@@ -415,6 +428,25 @@ document.addEventListener('click', async (e) => {
     id = Number(value)
   try {
     switch (action) {
+      case 'export': {
+        if (!admin()) return
+        button.disabled = true
+        try {
+          const orders = await api('admin/orders')
+          if (!button.isConnected || !admin()) return
+          const count = activeOrders(orders).length
+          if (!count) {
+            dashboard('')
+            notify('Нет заказов в работе')
+            return
+          }
+          downloadOrders(orders, products)
+          notify('CSV готов · заказов в работе — ' + count)
+        } finally {
+          button.disabled = false
+        }
+        break
+      }
       case 'next':
         showSlide(slide + 1)
         break
