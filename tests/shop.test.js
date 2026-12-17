@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { orderCsv } from '../public/order-export.js'
 
 test('Регистрация, роли, заказы и остатки', async (t) => {
   const server = spawn(process.execPath, ['server.js'], {
@@ -29,6 +30,7 @@ test('Регистрация, роли, заказы и остатки', async (
     admin = client()
   const form = { email: 'test@example.org', name: 'Анна', password: 'test-pass', role: 'admin' }
   await buyer('orders', undefined, 401)
+  await buyer('admin/orders', undefined, 401)
   assert.equal((await buyer('register', form)).role, 'customer')
   await other('register', form, 409)
   await other('login', { ...form, password: 'bad-password' }, 400)
@@ -36,6 +38,7 @@ test('Регистрация, роли, заказы и остатки', async (
   await admin('login', { email: 'admin@vysota.local', password: 'test-pass' })
   const update = { id: 1, price: 1000, stock: 3 }
   await buyer('goods', update, 403)
+  await buyer('admin/orders', undefined, 403)
   await admin('goods', update)
   const stock = async () => (await buyer('shop')).products[0].stock
   const line = { id: 1, price: 1000, size: '', qty: 2 }
@@ -48,6 +51,7 @@ test('Регистрация, роли, заказы и остатки', async (
   assert.equal((await buyer('orders'))[0].total, 2000)
   assert.equal((await other('orders')).length, 0)
   assert.equal((await admin('orders'))[0].email, form.email)
+  assert.equal((await admin('admin/orders'))[0].total, 2000)
   await buyer('status', { id, status: 'Выдан' }, 403)
   await admin('status', { id, status: 'В сборке' })
   assert.equal((await buyer('orders'))[0].status, 'В сборке')
@@ -56,4 +60,52 @@ test('Регистрация, роли, заказы и остатки', async (
   assert.equal(await stock(), 3)
   await buyer('logout', {})
   await buyer('orders', undefined, 401)
+})
+
+test('CSV содержит только активные заказы, цену на момент покупки и один итог на заказ', () => {
+  const product = { id: 3, name: 'Ботинки', category: 'Обувь', price: 2000 }
+  const item = { id: 3, size: '41', name: 'Ботинки', qty: 2, price: 500 }
+  const orders = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён'].map((status, i) => ({
+    id: i + 1,
+    user: 5,
+    name: 'Анна',
+    email: 'test@example.org',
+    status,
+    date: Date.UTC(2026, 0, 1, 22, 5, 7),
+    items: [item],
+    total: 1000,
+  }))
+  orders[0].items.push({ ...item, size: '42', qty: 1 })
+  orders[0].total = 1500
+  const csv = orderCsv(orders, [product])
+  assert.equal(csv.charCodeAt(0), 0xfeff)
+  const [header, ...rows] = csv
+    .trim()
+    .split('\r\n')
+    .map((line) => line.split(';'))
+  assert.equal(header.length, 20)
+  assert.ok(rows.every((row) => row.length === header.length))
+  assert.deepEqual(
+    rows.map((row) => row[0]),
+    ['1', '1', '2', '3'],
+  )
+  assert.equal(rows[0][1], '"02.01.2026 01:05:07"')
+  assert.equal(rows[0][8], '"VYS-0003-41"')
+  assert.deepEqual(rows[0].slice(12, 16), ['2', '500', '1000', '1500'])
+  assert.deepEqual(rows[1].slice(12, 16), ['1', '500', '500', '""'])
+  assert.equal(orderCsv([], []).trim().split('\r\n').length, 1)
+})
+
+test('CSV экранирует разделители и формулы в данных получателя', () => {
+  const order = {
+    date: 0,
+    status: 'Новый',
+    name: '=1+1;"Тест"\nИван',
+    email: '+a@example.org',
+    items: [{ id: 1, price: 10, qty: 1 }],
+    total: 10,
+  }
+  const csv = orderCsv([order], [])
+  assert.ok(csv.includes(`"'=1+1;""Тест"" Иван";"'+a@example.org"`))
+  assert.equal(csv.trim().split('\n').length, 2)
 })

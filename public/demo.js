@@ -47,6 +47,10 @@ export function request(action, data) {
     return profile
   }
   if (!user) throw Error('Войдите в профиль')
+  if (action === 'admin/orders') {
+    if (user.role !== 'admin') throw Error('Выберите профиль администратора')
+    return state.orders
+  }
   if (action === 'orders') {
     if (!data) return state.orders.filter((o) => user.role === 'admin' || o.user === user.id)
     if (!data.items.length) throw Error('Корзина пуста')

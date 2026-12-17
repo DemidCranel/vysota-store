@@ -86,7 +86,8 @@ async function api(req, res) {
   if (req.method === 'GET') {
     if (path === '/api/shop') return { user, products: catalog(), statuses }
     requireThat(user, 'Войдите в аккаунт', 401)
-    if (path === '/api/orders') {
+    if (path === '/api/admin/orders') requireThat(admin, 'Нужны права администратора', 403)
+    if (path === '/api/orders' || path === '/api/admin/orders') {
       const query = 'SELECT orders.*,email,name FROM orders JOIN users ON user=users.id '
       return sql(query + (admin ? '' : 'WHERE user=? ') + 'ORDER BY orders.id DESC')
         .all(...(admin ? [] : [user.id]))
