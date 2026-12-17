@@ -95,7 +95,10 @@ test('Регистрация, роли, заказы и остатки', async (
     await buyer('reviews', { ...review, product: 999 }, 400)
     await buyer('reviews', { ...review, body: '   ' }, 400)
     const first = await buyer('reviews', review, 200)
-    await buyer('reviews', review, 429)
+    // A retry after the response was lost must return the same review, including its ID.
+    assert.deepEqual(await buyer('reviews', review), first)
+    await buyer('reviews', { ...review, token: 'c'.repeat(64) }, 429)
+    await buyer('reviews', { ...review, body: 'Другой текст' }, 409)
     await other('reviews', {
       ...review,
       rating: 2,

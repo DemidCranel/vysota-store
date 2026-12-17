@@ -5,15 +5,51 @@ const star =
   '<svg viewBox="0 0 24 24" class="star" aria-hidden="true"><path d="M12 2 15 8.4 22 9.35 16.9 14.3 18.2 21.5 12 18 5.8 21.5 7.1 14.3 2 9.35 9 8.4Z"/></svg>'
 const plural = new Intl.PluralRules('ru')
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
-let summaries = new Map()
+const cacheKey = (id) => 'vysota.reviews.cache.' + id
+const pendingKey = (id) => 'vysota.reviews.pending.' + id
+function read(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key))
+  } catch {
+    return null
+  }
+}
+function store(key, value) {
+  try {
+    if (value == null) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(value))
+    return true
+  } catch {
+    return false
+  }
+}
+function cached(key) {
+  const data = read(key)
+  return data && Date.now() - data.time < 86400000 ? data.value : null
+}
+function remember(key, value) {
+  store(key, { time: Date.now(), value })
+}
+function ratings(rows) {
+  return new Map(
+    (Array.isArray(rows) ? rows : [])
+      .filter((row) => Number.isInteger(row?.count) && row.count > 0 && Number.isFinite(row.average))
+      .map((row) => [row.product, row]),
+  )
+}
+const summaryKey = cacheKey('ratings')
+let summaries = ratings(cached(summaryKey))
 let revision = 0
 
-async function request(path, data) {
+class Unavailable extends Error {}
+async function attempt(path, data) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), data ? 10000 : 4500)
   const options = {
     credentials: 'omit',
     cache: 'no-store',
     referrerPolicy: 'strict-origin',
-    signal: AbortSignal.timeout(12000),
+    signal: controller.signal,
   }
   if (data)
     Object.assign(options, {
@@ -21,16 +57,100 @@ async function request(path, data) {
       body: JSON.stringify(data),
       headers: { 'Content-Type': hosted ? 'text/plain' : 'application/json' },
     })
-  let result, response
   try {
-    response = await fetch(root + path, options)
-    result = await response.json()
-  } catch {
-    throw Error('Не удалось связаться с сервисом отзывов. Повторите попытку.')
+    const response = await fetch(root + path, options)
+    const result = await response.json()
+    if (response.status >= 500 || response.status === 408) throw new Unavailable()
+    if (!response.ok) throw Error(result.error || 'Не удалось обработать отзыв')
+    const valid =
+      path === '/remove'
+        ? result?.removed === true
+        : data
+          ? Number.isSafeInteger(result?.id)
+          : path === '/reviews'
+            ? Array.isArray(result)
+            : Array.isArray(result?.items)
+    if (!valid) throw new Unavailable()
+    return result
+  } catch (e) {
+    if (
+      e instanceof SyntaxError ||
+      e instanceof TypeError ||
+      e.name === 'AbortError' ||
+      e instanceof Unavailable
+    )
+      throw new Unavailable('Связь прервалась. Повторите попытку.')
+    throw e
+  } finally {
+    clearTimeout(timeout)
   }
-  if (!response.ok) throw Error(result.error || 'Не удалось обработать отзыв')
-  return result
 }
+async function request(path, data) {
+  try {
+    return await attempt(path, data)
+  } catch (e) {
+    if (!(e instanceof Unavailable) || path === '/remove' || !navigator.onLine) throw e
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    return attempt(path, data)
+  }
+}
+
+// Each retry uses the same random deletion key. The server returns the original row
+// when the first write succeeded but its response was lost.
+const sending = new Set()
+const reconnected = new Set()
+function finishSending(id) {
+  sending.delete(id)
+  // The connection can come back while the previous attempt is still timing out.
+  if (reconnected.delete(id)) queueMicrotask(() => sync(id))
+}
+async function publish(data) {
+  const saved = await request('/reviews', data)
+  try {
+    localStorage.setItem(tokenKey(saved.id), data.token)
+  } catch {}
+  const key = cacheKey(data.product)
+  const items = cached(key)?.items || []
+  remember(key, { items: [saved, ...items.filter((item) => item.id !== saved.id)].slice(0, 10) })
+  return saved
+}
+async function sync(id) {
+  const key = pendingKey(id)
+  const data = read(key)
+  if (!data || data.error || sending.has(id)) return
+  sending.add(id)
+  let success = false
+  try {
+    await publish(data)
+    if (read(key)?.token === data.token) store(key, null)
+    success = true
+  } catch (e) {
+    if (!(e instanceof Unavailable) && read(key)?.token === data.token)
+      store(key, { ...data, error: e.message })
+  } finally {
+    finishSending(id)
+  }
+  document
+    .querySelector('.reviews')
+    ?.dispatchEvent(new CustomEvent('sync-review', { detail: { id, success } }))
+  if (success) refreshRatings()
+}
+function resume() {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('vysota.reviews.pending.')) sync(Number(key.split('.').pop()))
+  }
+}
+window.addEventListener('online', () => {
+  for (const id of sending) reconnected.add(id)
+  resume()
+  document.querySelector('.reviews')?.dispatchEvent(new Event('reload-reviews'))
+  refreshRatings()
+})
+window.addEventListener('focus', resume)
+setInterval(() => {
+  if (document.visibilityState === 'visible' && navigator.onLine) resume()
+}, 60000)
+resume()
 function label(id) {
   const info = summaries.get(id)
   if (!info) return ''
@@ -49,7 +169,8 @@ export async function refreshRatings() {
   try {
     const rows = await request('/reviews')
     if (current !== revision) return
-    summaries = new Map(rows.map((row) => [row.product, row]))
+    remember(summaryKey, rows)
+    summaries = ratings(rows)
     document.querySelectorAll('[data-rating]').forEach((el) => {
       el.innerHTML = label(+el.dataset.rating) || (el.tagName === 'BUTTON' ? star + 'Отзывы' : '')
     })
@@ -101,6 +222,10 @@ export function mountReviews(dialog, id) {
     <div role="alert" class="error"></div>
     <button class="pill" type="submit">Отправить отзыв</button>
   </form>
+  <div class="pending-review" role="status" hidden>
+    <strong>Ожидает отправки</strong><p></p><small></small>
+    <div class="row"><button type="button">Отправить сейчас</button><button type="button">Отменить отправку</button></div>
+  </div>
   <div class="review-message" role="status"></div>
   <ul></ul>
   <button type="button" class="more-reviews" hidden>Показать ещё</button>`
@@ -111,6 +236,57 @@ export function mountReviews(dialog, id) {
   const more = box.querySelector('.more-reviews')
   const message = box.querySelector('.review-message')
   const alert = form.querySelector('.error')
+  const pending = box.querySelector('.pending-review')
+  const [retry, cancel] = pending.querySelectorAll('button')
+  function showPending() {
+    const data = read(pendingKey(id))
+    pending.hidden = !data
+    write.hidden = !!data
+    if (!data) return
+    pending.querySelector('strong').textContent = data.error ? 'Отзыв не отправлен' : 'Ожидает отправки'
+    pending.querySelector('p').textContent = data.body
+    pending.querySelector('small').textContent =
+      data.error ||
+      'Сохранено в этом браузере. Отправим, когда связь восстановится и магазин будет открыт.'
+    retry.disabled = cancel.disabled = sending.has(id)
+  }
+  retry.onclick = async () => {
+    const data = read(pendingKey(id))
+    if (!data) return showPending()
+    delete data.error
+    store(pendingKey(id), data)
+    const work = sync(id)
+    showPending()
+    await work
+    if (read(pendingKey(id)) && !read(pendingKey(id)).error)
+      pending.querySelector('small').textContent = 'Пока нет связи. Ваш отзыв сохранён.'
+  }
+  cancel.onclick = () => {
+    if (sending.has(id)) return
+    const data = read(pendingKey(id))
+    store(pendingKey(id), null)
+    showPending()
+    if (data) {
+      form.elements.body.value = data.body
+      form.elements.author.value = data.author
+      form.elements.rating.value = String(data.rating)
+      toggle(true)
+    }
+  }
+  box.addEventListener('sync-review', (e) => {
+    if (e.detail.id !== id) return
+    showPending()
+    if (e.detail.success) load(false, 'Спасибо за отзыв!')
+  })
+  box.addEventListener('reload-reviews', () => load())
+  window.addEventListener('storage', onStorage)
+  function onStorage(event) {
+    if (event.key === pendingKey(id)) showPending()
+  }
+  dialog.addEventListener('close', () => window.removeEventListener('storage', onStorage), {
+    once: true,
+  })
+  showPending()
   let before,
     loadNumber = 0
   function scroll() {
@@ -134,42 +310,58 @@ export function mountReviews(dialog, id) {
     alert.textContent = ''
   }
   dialog.querySelector('.review-link').onclick = () => {
-    if (!list.children.length) toggle(true)
+    if (!list.children.length && pending.hidden) toggle(true)
     else scroll()
   }
   async function load(append = false, notice = '') {
     const seq = ++loadNumber
-    if (!append) {
-      before = null
-      list.replaceChildren()
-    }
+    if (!append) before = null
+    const saved = cached(cacheKey(id))
+    if (!append && !list.children.length && saved?.items.length)
+      list.replaceChildren(...saved.items.map((item) => entry(item, remove)))
     more.hidden = true
-    message.textContent = 'Загрузка отзывов…'
+    message.textContent = notice || (list.children.length ? '' : 'Загрузка отзывов…')
     try {
       const result = await request('/reviews?product=' + id + (before ? '&before=' + before : ''))
       if (seq !== loadNumber || !box.isConnected) return
+      if (!append) {
+        remember(cacheKey(id), result)
+        list.replaceChildren()
+      }
       for (const item of result.items) {
         list.append(entry(item, remove))
         before = item.id
       }
       message.textContent =
-        notice || (list.children.length ? '' : 'Пока нет отзывов. Поделитесь первым впечатлением.')
+        notice ||
+        (list.children.length || !pending.hidden
+          ? ''
+          : 'Пока нет отзывов. Поделитесь первым впечатлением.')
       more.hidden = !result.more
       more.textContent = 'Показать ещё'
+      more.onclick = () => load(true)
     } catch (e) {
       if (seq !== loadNumber) return
-      message.textContent = notice + ' ' + e.message
-      more.textContent = 'Повторить'
+      message.textContent =
+        notice ||
+        (e instanceof Unavailable
+          ? list.children.length
+            ? 'Нет связи. Показаны сохранённые отзывы.'
+            : 'Автономный режим. Можно оставить отзыв.'
+          : e.message)
+      more.textContent = 'Обновить отзывы'
       more.hidden = false
+      more.onclick = () => load(append)
     }
   }
-  more.onclick = () => load(true)
   async function remove(reviewId, button) {
     if (!confirm('Удалить ваш отзыв?')) return
     button.disabled = true
     try {
       await request('/remove', { id: reviewId, token: localStorage.getItem(tokenKey(reviewId)) })
       localStorage.removeItem(tokenKey(reviewId))
+      store(cacheKey(id), null)
+      button.closest('li').remove()
       refreshRatings()
       await load(false, 'Отзыв удалён.')
     } catch (e) {
@@ -189,23 +381,32 @@ export function mountReviews(dialog, id) {
     const submit = form.querySelector('[type=submit]')
     submit.disabled = write.disabled = true
     alert.textContent = ''
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('')
+    const payload = {
+      product: id,
+      author: data.author.trim(),
+      body: data.body.trim(),
+      rating: Number(data.rating),
+      token,
+    }
+    const key = pendingKey(id)
+    if (read(key) || sending.has(id)) {
+      alert.textContent = 'Для этого товара уже есть отзыв в очереди.'
+      submit.disabled = write.disabled = false
+      return
+    }
+    sending.add(id)
+    const queued = store(key, payload)
+    let confirmed = false
+    submit.textContent = 'Отправляем…'
     try {
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
-        b.toString(16).padStart(2, '0'),
-      ).join('')
-      const saved = await request('/reviews', {
-        product: id,
-        author: data.author,
-        body: data.body,
-        rating: Number(data.rating),
-        token,
-      })
+      const saved = await publish(payload)
+      confirmed = true
+      if (queued) store(key, null)
       let notice = 'Спасибо за отзыв!'
-      try {
-        localStorage.setItem(tokenKey(saved.id), token)
-      } catch {
-        notice += ' Не удалось сохранить ключ удаления.'
-      }
+      if (!localStorage.getItem(tokenKey(saved.id))) notice += ' Не удалось сохранить ключ удаления.'
       refreshRatings()
       form.reset()
       toggle(false)
@@ -214,11 +415,24 @@ export function mountReviews(dialog, id) {
         scroll()
       }
     } catch (e) {
-      alert.textContent = e.message
+      if (e instanceof Unavailable && queued) {
+        form.reset()
+        toggle(false)
+        scroll()
+      } else {
+        if (queued) store(key, null)
+        alert.textContent = e.message
+      }
     } finally {
+      finishSending(id)
+      submit.textContent = 'Отправить отзыв'
+      showPending()
       submit.disabled = write.disabled = false
+      if (!box.isConnected)
+        document
+          .querySelector('.reviews')
+          ?.dispatchEvent(new CustomEvent('sync-review', { detail: { id, success: confirmed } }))
     }
   }
   load()
-  refreshRatings()
 }

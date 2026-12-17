@@ -140,7 +140,8 @@ function changeReview(path, data) {
   )
   const created = Date.now()
   const result = sql(`INSERT INTO reviews(product,author,rating,body,created,owner)
-    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reviews WHERE product=? AND body=? AND created>?)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reviews WHERE owner=?)
+    AND NOT EXISTS(SELECT 1 FROM reviews WHERE product=? AND body=? AND created>?)
     AND (SELECT COUNT(*) FROM reviews WHERE product=? AND created>?) < 30`).run(
     product,
     author,
@@ -148,13 +149,28 @@ function changeReview(path, data) {
     body,
     created,
     owner,
+    owner,
     product,
     body,
     created - 60000,
     product,
     created - 60000,
   )
-  requireThat(result.changes, 'Повторная отправка. Попробуйте через минуту.', 429)
+  if (!result.changes) {
+    const existing = sql('SELECT id,product,author,rating,body,created FROM reviews WHERE owner=?').get(
+      owner,
+    )
+    requireThat(existing, 'Повторная отправка. Попробуйте через минуту.', 429)
+    requireThat(
+      existing.product === product &&
+        existing.author === author &&
+        existing.rating === rating &&
+        existing.body === body,
+      'Ключ отзыва уже использован',
+      409,
+    )
+    return existing
+  }
   return { id: result.lastInsertRowid, product, author, rating, body, created }
 }
 async function api(req, res) {
