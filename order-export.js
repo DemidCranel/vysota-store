@@ -44,6 +44,9 @@ export function orderCsv(orders, products) {
       'Способ получения',
       'Адрес выдачи',
       'Способ оплаты',
+      'Цена без скидки, ₽',
+      'Скидка, %',
+      'Скидка по позиции, ₽',
     ],
   ]
   for (const order of activeOrders(orders)) {
@@ -71,6 +74,9 @@ export function orderCsv(orders, products) {
         'Самовывоз',
         pickupPoint,
         'При получении',
+        item.basePrice,
+        item.discount,
+        item.basePrice == null ? '' : (item.basePrice - item.price) * item.qty,
       ])
     })
   }

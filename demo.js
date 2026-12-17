@@ -1,4 +1,5 @@
 import catalog from './products.js'
+import { goodsUpdate, withPricing } from './pricing.js'
 
 const key = 'vysota.demo.v1'
 const sessionKey = 'vysota.session.v2'
@@ -89,7 +90,8 @@ export function request(action, data) {
   if (action === 'register' || action === 'login') return authenticate(action, data)
   const state = load()
   const save = () => localStorage.setItem(key, JSON.stringify(state))
-  const products = () => catalog.map((p, i) => ({ ...p, ...state.goods[i] }))
+  const products = () =>
+    catalog.map((p, i) => withPricing(p, state.goods[i] ?? { price: p.price, stock: 20 }))
   const profile = state.profiles.find(
     (p) => p.hash && p.id === Number(sessionStorage.getItem(sessionKey)),
   )
@@ -116,7 +118,16 @@ export function request(action, data) {
       if (price !== goods.price) throw Error('Цена изменилась. Обновите страницу.')
       goods.stock -= qty
       total += qty * price
-      return { id, name: product.name, size, price, qty }
+      const offer = withPricing(product, goods)
+      return {
+        id,
+        name: product.name,
+        size,
+        price,
+        qty,
+        basePrice: offer.oldPrice || price,
+        discount: offer.discount,
+      }
     })
     const id = state.orders.length + 1
     state.orders.unshift({
@@ -133,19 +144,12 @@ export function request(action, data) {
     return { id, products: products() }
   }
   if (user.role !== 'admin') throw Error('Нужны права администратора')
-  const { id, price, stock, status } = data
+  const { id, status } = data
   if (action === 'goods') {
-    if (
-      !state.goods[id - 1] ||
-      !Number.isInteger(price) ||
-      price < 1 ||
-      price > 999999 ||
-      !Number.isInteger(stock) ||
-      stock < 0 ||
-      stock > 9999
-    )
-      throw Error('Проверьте цену и остаток')
-    state.goods[id - 1] = { price, stock }
+    const current = products().find((p) => p.id === id)
+    const update = current && goodsUpdate(current, data)
+    if (!update) throw Error('Проверьте цену, скидку и остаток')
+    state.goods[id - 1] = update
   } else if (action === 'status') {
     const order = state.orders.find((o) => o.id === id)
     if (!order || statuses.slice(-2).includes(order.status) || !statuses.includes(status))

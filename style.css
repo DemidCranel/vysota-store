@@ -822,8 +822,16 @@ fieldset input:focus-visible + span {
   }
 }
 .edit {
-  grid-template-columns: 1fr 140px 140px auto;
+  grid-template-columns: 1fr 140px 108px 120px auto;
   align-items: end;
+}
+.edit output {
+  display: block;
+  margin-top: 6px;
+  color: #40694a;
+}
+.edit label {
+  min-width: 0;
 }
 .edit .mini {
   border: 0;
@@ -998,7 +1006,18 @@ fieldset input:focus-visible + span {
     width: 90%;
   }
   .edit {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    gap: 12px;
+  }
+  .edit label {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .edit input {
+    padding-inline: 7px;
   }
   .edit .mini,
   .edit .pill {
