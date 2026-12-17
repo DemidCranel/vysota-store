@@ -1,4 +1,5 @@
 const $ = (s) => document.querySelector(s)
+const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js') : null
 const main = $('main'),
   dialog = $('dialog')
 const money = (n) => n.toLocaleString('ru-RU') + ' ₽'
@@ -59,6 +60,7 @@ function notify(message) {
   timer = setTimeout(() => $('#notice').classList.remove('visible'), 2800)
 }
 async function api(name, data) {
+  if (demo) return demo.request(name, data)
   const res = await fetch(
     '/api/' + name,
     data
@@ -267,6 +269,26 @@ function find() {
 }
 function auth(register = false, checkout = false) {
   pendingCheckout = checkout
+  if (demo) {
+    const fields = register
+      ? '<label>Псевдоним<input name="name" required maxlength="30" autocomplete="off" placeholder="Например, Турист"></label>'
+      : `<label>Учебный профиль<select name="id">${demo
+          .profiles()
+          .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
+          .join('')}</select></label>`
+    popup(
+      register ? 'Регистрация' : 'Вход',
+      `
+      <p>Учебный магазин. Профили и заказы хранятся только в этом браузере. Используйте вымышленные данные.</p>
+      <form data-form="${register ? 'register' : 'login'}">
+        ${fields}
+        <div class="error" role="alert"></div>
+        <button class="pill">${register ? 'Создать профиль' : 'Войти'}</button>
+      </form>
+      <button data-do="${register ? 'login' : 'register'}" class="switch">${register ? 'Выбрать профиль' : 'Создать профиль'}</button>`,
+    )
+    return
+  }
   popup(
     register ? 'Регистрация' : 'Вход',
     `${checkout ? '<p>Войдите или создайте аккаунт для оформления заказа.</p>' : ''}
@@ -350,7 +372,7 @@ function dashboard(tab) {
   <div class="row"><h3>№ ${o.id} · ${new Date(o.date).toLocaleDateString('ru-RU')}</h3>
   ${admin() && !statuses.slice(-2).includes(o.status) ? `<select data-id="${o.id}" aria-label="Статус заказа № ${o.id}">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}</select>` : `<b>${o.status}</b>`}</div>
   ${admin() ? `<p>${esc(o.name)} · ${esc(o.email)}</p>` : ''}
-  ${o.items.map((i) => `<div class="mini"><img src="assets/${i.id}.webp" alt="">${i.name} ${i.size} × ${i.qty}<small>${money(i.qty * i.price)}</small></div>`).join('')}
+  ${o.items.map((i) => `<div class="mini"><img src="assets/${Number(i.id)}.webp" alt="">${esc(i.name)} ${esc(i.size)} × ${Number(i.qty)}<small>${money(i.qty * i.price)}</small></div>`).join('')}
   <strong>Итого ${money(o.total)}</strong>
   ${!admin() && !statuses.slice(-2).includes(o.status) ? `<p>${pickup}</p>` : ''}</section>`,
           )
