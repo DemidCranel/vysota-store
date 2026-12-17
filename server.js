@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs'
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
-import products from './products.js'
+import products from './public/products.js'
 
 mkdirSync('data', { recursive: true })
 const db = new DatabaseSync(process.env.DB_PATH || 'data/shop.db')

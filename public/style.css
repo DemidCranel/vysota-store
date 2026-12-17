@@ -611,6 +611,14 @@ dialog > .row .square {
 dialog .pill {
   width: 100%;
 }
+dialog select {
+  width: 100%;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  margin-top: 6px;
+  padding: 12px;
+  font-size: 16px;
+}
 .detail {
   height: min(280px, 32vh);
   width: 100%;
