@@ -1,6 +1,6 @@
 import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
 import { salePrice } from './pricing.js'
-import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js?v=5'
+import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js?v=6'
 
 const $ = (s) => document.querySelector(s)
 const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=3') : null
@@ -619,7 +619,6 @@ try {
   restore()
   route()
   refreshRatings()
-  window.addEventListener('focus', refreshRatings)
   addEventListener('hashchange', route)
 } catch (e) {
   main.innerHTML = '<div class="empty">Не удалось открыть магазин. Обновите страницу.</div>'
