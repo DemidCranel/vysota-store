@@ -1369,6 +1369,27 @@ fieldset input:focus-visible + span {
 .review-message:not(:empty) {
   margin-top: 16px;
 }
+.pending-review {
+  margin-top: 14px;
+  background: var(--gray);
+  border-radius: 14px;
+  padding: 15px;
+}
+.pending-review p {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.pending-review .row {
+  margin-top: 12px;
+}
+.pending-review button {
+  font-size: 14px;
+  min-height: 38px;
+}
+.pending-review button:last-child {
+  color: #666;
+}
 .reviews time {
   font-size: 13px;
 }
