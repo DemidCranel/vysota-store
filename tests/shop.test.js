@@ -119,6 +119,8 @@ test('Регистрация, роли, заказы и остатки', async (
   })
   const form = { email: 'test@example.org', name: 'Анна', password: 'test-pass', role: 'admin' }
   await buyer('orders', undefined, 401)
+  await buyer('order-events', undefined, 401)
+  await buyer('order-statuses', undefined, 401)
   await buyer('admin/orders', undefined, 401)
   assert.equal((await buyer('register', form)).role, 'customer')
   await other('register', form, 409)
@@ -144,6 +146,9 @@ test('Регистрация, роли, заказы и остатки', async (
   await buyer('status', { id, status: 'Выдан' }, 403)
   await admin('status', { id, status: 'В сборке' })
   assert.equal((await buyer('orders'))[0].status, 'В сборке')
+  const owner = (await buyer('shop')).user.id
+  assert.deepEqual(await buyer('order-statuses'), [{id, user: owner, status: 'В сборке'}])
+  assert.deepEqual(await other('order-statuses'), [])
   await admin('status', { id, status: 'Отменён' })
   await admin('status', { id, status: 'Отменён' }, 400)
   assert.equal(await stock(), 3)

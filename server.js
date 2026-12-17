@@ -7,6 +7,11 @@ import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import products from './public/products.js'
 import { goodsUpdate, withPricing } from './public/pricing.js'
+import { projectUrl } from './public/supabase-config.js'
+
+const realtimeOrigins = /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(projectUrl)
+  ? ' ' + projectUrl + ' ' + projectUrl.replace('https:', 'wss:')
+  : ''
 
 mkdirSync('data', { recursive: true })
 const db = new DatabaseSync(process.env.DB_PATH || 'data/shop.db')
@@ -16,6 +21,7 @@ db.exec(`
  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER, expires INTEGER);
  CREATE TABLE IF NOT EXISTS goods(id INTEGER PRIMARY KEY, price INTEGER, stock INTEGER);
  CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, user INTEGER, date INTEGER, items TEXT, total INTEGER, status TEXT);
+ CREATE TABLE IF NOT EXISTS order_topics(user INTEGER PRIMARY KEY, topic TEXT NOT NULL UNIQUE);
  CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY AUTOINCREMENT, product INTEGER NOT NULL,
    author TEXT NOT NULL, rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
    body TEXT NOT NULL, created INTEGER NOT NULL, owner TEXT NOT NULL);
@@ -43,6 +49,33 @@ for (const p of products)
 const catalog = () =>
   products.map((p) => withPricing(p, sql('SELECT * FROM goods WHERE id=?').get(p.id)))
 const statuses = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён']
+function orderTopic(id) {
+  const existing = sql('SELECT topic FROM order_topics WHERE user=?').get(id)
+  if (existing) return existing.topic
+  const topic = 'orders:' + random()
+  sql('INSERT INTO order_topics VALUES(?,?)').run(id, topic)
+  return topic
+}
+// Keep local installations live even when Supabase or the internet is unavailable.
+const streams = new Set()
+function openStream(res, user, token) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+  const stream = { res, id: user.id, token }
+  streams.add(stream)
+  res.on('close', () => streams.delete(stream))
+  res.write('data: ready\n\n')
+}
+function signalStreams(id) {
+  for (const stream of streams) {
+    if (id && stream.id !== id) continue
+    const session = sql('SELECT user FROM sessions WHERE token=? AND expires>?').get(
+      stream.token, Date.now(),
+    )
+    if (session?.user !== stream.id) stream.res.end()
+    else stream.res.write(id ? 'data: changed\n\n' : ': heartbeat\n\n')
+  }
+}
+setInterval(signalStreams, 25000).unref()
 function requireThat(ok, message, code = 400) {
   if (!ok) throw Object.assign(new Error(message), { code })
 }
@@ -186,12 +219,15 @@ async function api(req, res) {
     if (path.split('?')[0] === '/api/reviews')
       return readReviews(new URL(path, 'http://localhost').searchParams)
     requireThat(user, 'Войдите в аккаунт', 401)
+    if (path === '/api/order-events') return openStream(res, user, token)
+    if (path === '/api/order-statuses')
+      return sql('SELECT id, user, status FROM orders WHERE user=?').all(user.id)
     if (path === '/api/admin/orders') requireThat(admin, 'Нужны права администратора', 403)
     if (path === '/api/orders' || path === '/api/admin/orders') {
       const query = 'SELECT orders.*,email,name FROM orders JOIN users ON user=users.id '
       return sql(query + (admin ? '' : 'WHERE user=? ') + 'ORDER BY orders.id DESC')
         .all(...(admin ? [] : [user.id]))
-        .map((o) => ({ ...o, items: JSON.parse(o.items) }))
+        .map((o) => ({ ...o, topic: orderTopic(o.user), items: JSON.parse(o.items) }))
     }
     requireThat(false, 'Не найдено', 404)
   }
@@ -281,8 +317,8 @@ async function api(req, res) {
     )
     return catalog()
   }
-  if (path === '/api/status')
-    return transaction(() => {
+  if (path === '/api/status') {
+    const buyer = transaction(() => {
       const order = sql('SELECT * FROM orders WHERE id=?').get(id)
       requireThat(
         order && statuses.includes(status) && !statuses.slice(-2).includes(order.status),
@@ -292,8 +328,11 @@ async function api(req, res) {
         for (const line of JSON.parse(order.items))
           sql('UPDATE goods SET stock=stock+? WHERE id=?').run(line.qty, line.id)
       sql('UPDATE orders SET status=? WHERE id=?').run(status, id)
-      return catalog()
+      return order.user
     })
+    signalStreams(buyer)
+    return catalog()
+  }
   requireThat(false, 'Не найдено', 404)
 }
 const types = {
@@ -309,13 +348,14 @@ const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    `default-src 'self'; connect-src 'self'${realtimeOrigins}; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`,
   )
   try {
     if (req.url.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store')
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify(await api(req, res)))
+      const result = await api(req, res)
+      if (!res.headersSent) res.end(JSON.stringify(result))
     } else {
       const file = req.url === '/' ? '/index.html' : req.url.split('?')[0]
       requireThat(/^\/(assets\/)?[a-z0-9-]+\.[a-z0-9]+$/.test(file), 'Не найдено', 404)

@@ -1,7 +1,8 @@
 import catalog from './products.js'
 import { goodsUpdate, withPricing } from './pricing.js'
 
-const key = 'vysota.demo.v1'
+export const ordersStorageKey = 'vysota.demo.v1'
+const key = ordersStorageKey
 const sessionKey = 'vysota.session.v2'
 const statuses = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён']
 const admin = {
@@ -48,6 +49,15 @@ async function derive(password, salt) {
   return hex(new Uint8Array(bits))
 }
 const identity = ({ id, name, email, role }) => ({ id, name, email, role })
+function withTopic(order) {
+  const name = 'vysota.orders.topic.' + order.user
+  let topic = localStorage.getItem(name)
+  if (!topic) {
+    topic = 'orders:' + crypto.randomUUID()
+    localStorage.setItem(name, topic)
+  }
+  return { ...order, topic }
+}
 export function previousName() {
   const state = load()
   return state.profiles.find((p) => p.id === state.previous)?.name
@@ -102,12 +112,18 @@ export function request(action, data) {
     return
   }
   if (!user) throw Error('Войдите в аккаунт')
+  if (action === 'order-statuses') {
+    return state.orders
+      .filter((o) => o.user === user.id)
+      .map(({ id, user, status }) => ({ id, user, status }))
+  }
   if (action === 'admin/orders') {
     if (user.role !== 'admin') throw Error('Нужны права администратора')
-    return state.orders
+    return state.orders.map(withTopic)
   }
   if (action === 'orders') {
-    if (!data) return state.orders.filter((o) => user.role === 'admin' || o.user === user.id)
+    if (!data)
+      return state.orders.filter((o) => user.role === 'admin' || o.user === user.id).map(withTopic)
     if (!data.items.length) throw Error('Корзина пуста')
     let total = 0
     const items = data.items.map(({ id, size, price, qty }) => {

@@ -1,9 +1,10 @@
 import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
 import { salePrice } from './pricing.js'
+import { watchOrders, announceStatus } from './order-events.js'
 import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js?v=6'
 
 const $ = (s) => document.querySelector(s)
-const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=3') : null
+const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=4') : null
 const main = $('main'),
   dialog = $('dialog')
 const money = (n) => n.toLocaleString('ru-RU') + ' ₽'
@@ -329,7 +330,50 @@ function exportBar(orders) {
     <button class="pill" data-do="export" ${active.length ? '' : 'disabled'}>${icon('arrow-down', 19)}Скачать CSV</button>
   </div>`
 }
+let stopWatching
+function leaveOrders() {
+  stopWatching?.()
+  stopWatching = null
+}
+function subscribeBuyer(panel, orders) {
+  const buyer = user.id
+  let loading = false
+  let again = false
+  const active = () => panel.isConnected && user?.id === buyer && !admin()
+  async function refresh() {
+    if (!active()) return
+    if (loading) {
+      again = true
+      return
+    }
+    loading = true
+    try {
+      const current = await api('order-statuses')
+      if (!active()) return
+      for (const order of current) {
+        if (order.user !== buyer || !statuses.includes(order.status)) continue
+        const card = panel.querySelector('[data-order="' + Number(order.id) + '"]')
+        if (!card) continue
+        const badge = card.querySelector('[data-status]')
+        if (badge.textContent === order.status) continue
+        badge.textContent = order.status
+        if (statuses.slice(-2).includes(order.status)) card.querySelector('.pickup')?.remove()
+      }
+      if (!panel.querySelector('.pickup')) leaveOrders()
+    } catch (e) {
+      if (active()) notify(e.message)
+    } finally {
+      loading = false
+      if (again) {
+        again = false
+        void refresh()
+      }
+    }
+  }
+  stopWatching = watchOrders(orders[0].topic, demo?.ordersStorageKey, refresh)
+}
 function dashboard(tab) {
+  leaveOrders()
   if (!user) {
     main.innerHTML = `<div class="wrap empty"><button data-do="profile" class="pill">Войти в кабинет</button></div>`
     auth()
@@ -361,19 +405,21 @@ function dashboard(tab) {
   }
   api(admin() ? 'admin/orders' : 'orders')
     .then((orders) => {
+      if (!panel.isConnected || !user) return
       const list =
         orders
           .map(
-            (o) => `<section class="order">
+            (o) => `<section class="order" data-order="${Number(o.id)}">
   <div class="row"><h3>№ ${o.id} · ${new Date(o.date).toLocaleDateString('ru-RU')}</h3>
-  ${admin() && !statuses.slice(-2).includes(o.status) ? `<select data-id="${o.id}" aria-label="Статус заказа № ${o.id}">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}</select>` : `<b>${o.status}</b>`}</div>
+  ${admin() && !statuses.slice(-2).includes(o.status) ? `<select data-id="${Number(o.id)}" data-topic="${esc(o.topic)}" aria-label="Статус заказа № ${Number(o.id)}">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}</select>` : `<b data-status aria-live="polite">${esc(o.status)}</b>`}</div>
   ${admin() ? `<p>${esc(o.name)} · ${esc(o.email)}</p>` : ''}
   ${o.items.map((i) => `<div class="mini"><img src="assets/${Number(i.id)}.webp" alt="">${esc(i.name)} ${esc(i.size)} × ${Number(i.qty)}<small>${money(i.qty * i.price)}</small></div>`).join('')}
   <strong>Итого ${money(o.total)}</strong>
-  ${!admin() && !statuses.slice(-2).includes(o.status) ? `<p>${pickup}</p>` : ''}</section>`,
+  ${!admin() && !statuses.slice(-2).includes(o.status) ? `<p class="pickup">${pickup}</p>` : ''}</section>`,
           )
           .join('') || `<div class="empty">Заказов пока нет${catalogLink}</div>`
       panel.innerHTML = (admin() ? exportBar(orders) : '') + list
+      if (!admin() && activeOrders(orders).length) subscribeBuyer(panel, orders)
     })
     .catch((e) => notify(e.message))
 }
@@ -382,6 +428,7 @@ function go(hash) {
   else location.hash = hash
 }
 function route() {
+  leaveOrders()
   dialog.close()
   let arg
   try {
@@ -497,6 +544,7 @@ document.addEventListener('click', async (e) => {
         break
       case 'logout':
         await api('logout', {})
+        leaveOrders()
         user = null
         restore()
         go('home')
@@ -607,12 +655,14 @@ document.addEventListener('change', async (e) => {
     return
   }
   try {
+    select.disabled = true
     products = await api('status', { id: +select.dataset.id, status: select.value })
+    void announceStatus(select.dataset.topic)
     notify('Статус изменён')
   } catch (e) {
     notify(e.message)
   }
-  dashboard('')
+  if (select.isConnected && admin()) dashboard('')
 })
 try {
   ;({ user, products, statuses } = await api('shop'))
