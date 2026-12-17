@@ -89,6 +89,31 @@ test('Регистрация, роли, заказы и остатки', async (
   const buyer = client(),
     other = client(),
     admin = client()
+  await t.test('Отзывы гостей доступны другим посетителям и разделены по товарам', async () => {
+    const review = { product: 1, rating: 5, author: ' ', body: 'Удобные лямки', token: 'a'.repeat(64) }
+    await buyer('reviews', { ...review, rating: 6 }, 400)
+    await buyer('reviews', { ...review, product: 999 }, 400)
+    await buyer('reviews', { ...review, body: '   ' }, 400)
+    const first = await buyer('reviews', review, 200)
+    await buyer('reviews', review, 429)
+    await other('reviews', {
+      ...review,
+      rating: 2,
+      author: 'Ира',
+      body: 'Тяжёлый',
+      token: 'b'.repeat(64),
+    })
+    assert.deepEqual(await buyer('reviews'), [{ product: 1, count: 2, average: 3.5 }])
+    const { items } = await other('reviews?product=1')
+    assert.equal(items[0].author, 'Ира')
+    assert.equal(items[1].author, 'Гость')
+    assert.equal(items[1].owner, undefined)
+    assert.equal(items[1].token, undefined)
+    assert.equal((await other('reviews?product=2')).items.length, 0)
+    await other('remove', { id: first.id, token: 'b'.repeat(64) }, 403)
+    await buyer('remove', { id: first.id, token: review.token })
+    assert.deepEqual(await other('reviews'), [{ product: 1, count: 1, average: 2 }])
+  })
   const form = { email: 'test@example.org', name: 'Анна', password: 'test-pass', role: 'admin' }
   await buyer('orders', undefined, 401)
   await buyer('admin/orders', undefined, 401)

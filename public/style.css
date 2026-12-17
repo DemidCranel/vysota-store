@@ -623,24 +623,24 @@ dialog .pill {
   margin: 0;
   flex: none;
 }
-form[data-form="register"] {
+form[data-form='register'] {
   gap: 13px;
 }
-form[data-form="register"] small {
+form[data-form='register'] small {
   font-weight: 500;
   color: #62625f;
 }
 @media (max-height: 760px) {
-  dialog:has(form[data-form="register"]) {
+  dialog:has(form[data-form='register']) {
     padding-block: 16px;
   }
-  dialog:has(form[data-form="register"]) > .row {
+  dialog:has(form[data-form='register']) > .row {
     margin-bottom: 10px;
   }
-  form[data-form="register"] {
+  form[data-form='register'] {
     gap: 9px;
   }
-  form[data-form="register"] input:not([type="checkbox"]) {
+  form[data-form='register'] input:not([type='checkbox']) {
     padding-block: 10px;
     margin-top: 3px;
   }
@@ -1325,5 +1325,170 @@ fieldset input:focus-visible + span {
         translate: 0 0;
       }
     }
+  }
+}
+/* Отзывы */
+.reviews {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--edge);
+  scroll-margin-top: 16px;
+}
+.reviews [hidden] {
+  display: none;
+}
+.reviews .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.reviews ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reviews li {
+  border-top: 1px solid var(--edge);
+  margin-top: 18px;
+  padding-top: 16px;
+  overflow-wrap: anywhere;
+}
+.reviews li p {
+  white-space: pre-wrap;
+  margin: 8px 0 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+.reviews small,
+.reviews time,
+.remove-review,
+.review-message {
+  font-size: 14px;
+  color: #666;
+  font-weight: 500;
+}
+.review-message:not(:empty) {
+  margin-top: 16px;
+}
+.reviews time {
+  font-size: 13px;
+}
+.review-link,
+.rating-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.review-link {
+  margin-left: auto;
+  min-height: 32px;
+}
+.review-link:hover,
+.remove-review:hover {
+  color: #b53909;
+}
+.rating-badge {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  background: white;
+  border-radius: 18px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.rating-badge:empty {
+  display: none;
+}
+.star {
+  width: 17px;
+  height: 17px;
+  stroke: none;
+  fill: #ef740e;
+}
+.static-stars {
+  display: flex;
+  gap: 2px;
+  margin-top: 6px;
+}
+.static-stars span {
+  display: flex;
+}
+.static-stars span .star,
+.review-stars .star {
+  fill: #d4d4d0;
+}
+.review-form {
+  margin: 16px 0;
+  gap: 14px;
+}
+.review-form textarea {
+  width: 100%;
+  resize: vertical;
+  display: block;
+  margin-top: 6px;
+  border-radius: 12px;
+  padding: 12px 14px;
+  border: 1px solid #ccc;
+  font:
+    500 16px/1.45 Manrope,
+    Arial,
+    sans-serif;
+}
+.review-stars {
+  gap: 0;
+}
+.review-stars label {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+.review-stars .star {
+  width: 34px;
+  height: 34px;
+  transition: fill 0.18s;
+}
+.review-stars input {
+  width: 100%;
+  height: 100%;
+}
+.review-stars input:focus-visible + svg {
+  outline: 2px solid var(--accent);
+  border-radius: 5px;
+}
+.review-stars label:has(:checked) .star,
+.review-stars label:has(~ label :checked) .star {
+  fill: #ef740e;
+}
+@media (hover: hover) {
+  .review-stars:has(label:hover) label .star {
+    fill: #d4d4d0;
+  }
+  .review-stars:has(label:hover) label:hover .star,
+  .review-stars:has(label:hover) label:has(~ label:hover) .star {
+    fill: #ef740e;
+  }
+}
+.remove-review {
+  min-height: 32px;
+  margin-top: 6px;
+}
+.more-reviews {
+  width: 100%;
+  background: var(--gray);
+  min-height: 44px;
+  border-radius: 24px;
+  margin-top: 12px;
+}
+@media (max-width: 580px) {
+  .reviews {
+    margin-top: 16px;
+    padding-top: 16px;
+  }
+  .rating-badge {
+    font-size: 11px;
+    bottom: 5px;
+    left: 5px;
   }
 }

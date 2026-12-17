@@ -1,5 +1,6 @@
 import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
 import { salePrice } from './pricing.js'
+import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js'
 
 const $ = (s) => document.querySelector(s)
 const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=3') : null
@@ -177,7 +178,7 @@ function grid(goods) {
       return `<article style="--delay:${(i % 4) * 55}ms">
  <button class="open" data-do="product:${p.id}"><div class="photo">
  ${tag ? `<span class="tag ${sale && p.stock ? 'sale' : ''}">${tag}</span>` : ''}
- <img src="assets/${p.id}.webp" alt=""></div>
+ <img src="assets/${p.id}.webp" alt="">${ratingBadge(p.id)}</div>
  <h3>${p.name}</h3><div class="price">${price(p)}</div></button>
  ${heart(p.id)}
  ${p.stock ? btn('quick:' + p.id, 'plus', 'В корзину — ' + p.name, 'add circle') : ''}
@@ -237,12 +238,13 @@ function details(id) {
   popup(
     p.name,
     `<div class="photo detail"><img src="assets/${p.id}.webp" alt="">${heart(p.id)}</div>
- <div class="price">${price(p)}</div><p>${p.description}</p>
+ <div class="price">${price(p)}${reviewLink(id)}</div><p>${p.description}</p>
  <form data-form="add"><input type="hidden" name="id" value="${p.id}">
  ${p.sizes[0] ? `<fieldset><legend>Размер</legend>${p.sizes.map((s) => `<label><input type="radio" name="size" value="${s}" required><span>${s}</span></label>`).join('')}</fieldset>` : ''}
  <button class="pill" ${p.stock ? '' : 'disabled'}>${p.stock ? 'Добавить в корзину' : 'Нет в наличии'} ${icon('shopping-bag')}</button>
  <div class="error" role="alert"></div></form>`,
   )
+  mountReviews(dialog, p.id)
 }
 const search = (q) =>
   products.filter((p) =>
@@ -616,6 +618,8 @@ try {
   ;({ user, products, statuses } = await api('shop'))
   restore()
   route()
+  refreshRatings()
+  window.addEventListener('focus', refreshRatings)
   addEventListener('hashchange', route)
 } catch (e) {
   main.innerHTML = '<div class="empty">Не удалось открыть магазин. Обновите страницу.</div>'

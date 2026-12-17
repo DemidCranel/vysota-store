@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { mkdirSync } from 'node:fs'
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import products from './public/products.js'
@@ -16,6 +16,10 @@ db.exec(`
  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER, expires INTEGER);
  CREATE TABLE IF NOT EXISTS goods(id INTEGER PRIMARY KEY, price INTEGER, stock INTEGER);
  CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, user INTEGER, date INTEGER, items TEXT, total INTEGER, status TEXT);
+ CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY AUTOINCREMENT, product INTEGER NOT NULL,
+   author TEXT NOT NULL, rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+   body TEXT NOT NULL, created INTEGER NOT NULL, owner TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS reviews_product_id ON reviews(product,id DESC);
 `)
 const random = () => randomBytes(32).toString('hex')
 const derive = promisify(scrypt)
@@ -90,6 +94,69 @@ function placeOrder(user, items) {
   ).lastInsertRowid
   return { id, products: catalog() }
 }
+function readReviews(params) {
+  if (!params.has('product')) {
+    return sql(
+      'SELECT product, COUNT(*) AS count, AVG(rating) AS average FROM reviews GROUP BY product',
+    ).all()
+  }
+  const product = Number(params.get('product'))
+  requireThat(
+    products.some((p) => p.id === product),
+    'Товар не найден',
+    404,
+  )
+  const before = Number(params.get('before')) || Number.MAX_SAFE_INTEGER
+  const rows = sql(
+    'SELECT id,product,author,rating,body,created FROM reviews WHERE product=? AND id<? ORDER BY id DESC LIMIT 11',
+  ).all(product, before)
+  return { items: rows.slice(0, 10), more: rows.length > 10 }
+}
+function changeReview(path, data) {
+  requireThat(typeof data.token === 'string' && /^[a-f0-9]{64}$/.test(data.token), 'Проверьте данные')
+  const owner = createHash('sha256').update(data.token).digest('hex')
+  if (path === '/api/remove') {
+    requireThat(Number.isSafeInteger(data.id), 'Проверьте номер')
+    requireThat(
+      sql('DELETE FROM reviews WHERE id=? AND owner=?').run(data.id, owner).changes,
+      'Можно удалить только свой отзыв',
+      403,
+    )
+    return { removed: true }
+  }
+  const { product, rating } = data
+  const author =
+    typeof data.author === 'string' ? data.author.trim().replace(/\s+/g, ' ') || 'Гость' : 'Гость'
+  const body = typeof data.body === 'string' ? data.body.trim() : ''
+  requireThat(
+    products.some((p) => p.id === product) &&
+      Number.isInteger(rating) &&
+      rating >= 1 &&
+      rating <= 5 &&
+      body &&
+      body.length <= 1500 &&
+      author.length <= 40,
+    'Укажите оценку от 1 до 5 и текст отзыва до 1500 символов.',
+  )
+  const created = Date.now()
+  const result = sql(`INSERT INTO reviews(product,author,rating,body,created,owner)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM reviews WHERE product=? AND body=? AND created>?)
+    AND (SELECT COUNT(*) FROM reviews WHERE product=? AND created>?) < 30`).run(
+    product,
+    author,
+    rating,
+    body,
+    created,
+    owner,
+    product,
+    body,
+    created - 60000,
+    product,
+    created - 60000,
+  )
+  requireThat(result.changes, 'Повторная отправка. Попробуйте через минуту.', 429)
+  return { id: result.lastInsertRowid, product, author, rating, body, created }
+}
 async function api(req, res) {
   const token = req.headers.cookie?.match(/(?:^|; *)vysota=([a-f0-9]{64})/)?.[1] || ''
   const user =
@@ -100,6 +167,8 @@ async function api(req, res) {
   const path = req.url
   if (req.method === 'GET') {
     if (path === '/api/shop') return { user, products: catalog(), statuses }
+    if (path.split('?')[0] === '/api/reviews')
+      return readReviews(new URL(path, 'http://localhost').searchParams)
     requireThat(user, 'Войдите в аккаунт', 401)
     if (path === '/api/admin/orders') requireThat(admin, 'Нужны права администратора', 403)
     if (path === '/api/orders' || path === '/api/admin/orders') {
@@ -128,6 +197,7 @@ async function api(req, res) {
     data = JSON.parse(body)
   } catch {}
   requireThat(data && typeof data === 'object', 'Неверный запрос')
+  if (path === '/api/reviews' || path === '/api/remove') return changeReview(path, data)
   const cookie = (value, age) =>
     res.setHeader(
       'Set-Cookie',
