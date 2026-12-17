@@ -1,6 +1,6 @@
 import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
 import { salePrice } from './pricing.js'
-import { watchOrders, announceStatus } from './order-events.js'
+import { watchOrders, announceStatus } from './order-events.js?v=2'
 import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js?v=6'
 
 const $ = (s) => document.querySelector(s)

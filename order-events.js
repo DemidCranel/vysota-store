@@ -1,4 +1,4 @@
-import { projectUrl, publishableKey } from './supabase-config.js'
+import { projectUrl, publishableKey } from './supabase-config.js?v=2'
 
 const configured =
   /^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(projectUrl) &&
