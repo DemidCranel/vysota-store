@@ -1,54 +1,107 @@
 import catalog from './products.js'
 
-// GitHub Pages represents one local classroom demo per browser.
 const key = 'vysota.demo.v1'
+const sessionKey = 'vysota.session.v2'
 const statuses = ['Новый', 'В сборке', 'Готов к выдаче', 'Выдан', 'Отменён']
+const admin = {
+  id: 2,
+  name: 'Администратор',
+  email: 'admin@vysota.local',
+  role: 'admin',
+  salt: 'f23bf627b95366a5ae88a19a902890da',
+  hash: 'a98d5dcc54ccd7555107eea1a8d4aa94e565e452a4a211fd527e2463693d4b6f',
+}
 function load() {
-  return (
-    JSON.parse(localStorage.getItem(key)) ?? {
-      active: null,
-      profiles: [
-        { id: 1, name: 'Покупатель', email: 'visitor@example.test', role: 'customer' },
-        { id: 2, name: 'Администратор', email: 'admin@example.test', role: 'admin' },
-      ],
-      goods: catalog.map(({ price }) => ({ price, stock: 20 })),
-      orders: [],
-    }
-  )
+  const state = JSON.parse(localStorage.getItem(key)) ?? {
+    profiles: [admin],
+    goods: catalog.map(({ price }) => ({ price, stock: 20 })),
+    orders: [],
+  }
+  // Keep orders and stock from the old profile picker, but never trust its login state.
+  if ('active' in state) {
+    const previous = state.profiles.find((p) => p.id === state.active && p.role === 'customer')
+    if (previous) state.previous = previous.id
+    delete state.active
+    state.profiles = [admin, ...state.profiles.filter((p) => p.role === 'customer')]
+    localStorage.setItem(key, JSON.stringify(state))
+  }
+  return state
 }
 
-export const profiles = () => load().profiles
+const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+async function derive(password, salt) {
+  const encoder = new TextEncoder()
+  const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ])
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(salt),
+      iterations: 600000,
+      hash: 'SHA-256',
+    },
+    material,
+    256,
+  )
+  return hex(new Uint8Array(bits))
+}
+const identity = ({ id, name, email, role }) => ({ id, name, email, role })
+export function previousName() {
+  const state = load()
+  return state.profiles.find((p) => p.id === state.previous)?.name
+}
+
+async function authenticate(action, data) {
+  const email = data.email.trim().toLowerCase()
+  if (email.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    throw Error('Проверьте адрес почты')
+  if (data.password.length < 8 || data.password.length > 128)
+    throw Error('Пароль должен содержать от 8 до 128 символов')
+  let profile
+  if (action === 'register') {
+    const name = data.name.trim()
+    if (!name || name.length > 60) throw Error('Введите имя')
+    const salt = hex(crypto.getRandomValues(new Uint8Array(16)))
+    const hash = await derive(data.password, salt)
+    const state = load()
+    if (state.profiles.some((p) => p.hash && p.email === email))
+      throw Error('Эта почта уже зарегистрирована')
+    const previous =
+      data.transfer &&
+      state.profiles.find((p) => p.id === state.previous && !p.hash && p.role === 'customer')
+    const id = previous ? previous.id : Math.max(...state.profiles.map((p) => p.id)) + 1
+    profile = { id, name, email, role: 'customer', salt, hash }
+    if (previous) state.profiles = state.profiles.filter((p) => p.id !== id)
+    delete state.previous
+    state.profiles.push(profile)
+    localStorage.setItem(key, JSON.stringify(state))
+  } else {
+    profile = load().profiles.find((p) => p.hash && p.email === email)
+    const hash = await derive(data.password, profile?.salt ?? admin.salt)
+    if (!profile || profile.hash !== hash) throw Error('Неверная почта или пароль')
+  }
+  sessionStorage.setItem(sessionKey, String(profile.id))
+  return identity(profile)
+}
 
 export function request(action, data) {
+  if (action === 'register' || action === 'login') return authenticate(action, data)
   const state = load()
   const save = () => localStorage.setItem(key, JSON.stringify(state))
   const products = () => catalog.map((p, i) => ({ ...p, ...state.goods[i] }))
-  const user = state.profiles.find((p) => p.id === state.active) ?? null
+  const profile = state.profiles.find(
+    (p) => p.hash && p.id === Number(sessionStorage.getItem(sessionKey)),
+  )
+  const user = profile ? identity(profile) : null
   if (action === 'shop') return { products: products(), statuses, user }
   if (action === 'logout') {
-    state.active = null
-    save()
+    sessionStorage.removeItem(sessionKey)
     return
   }
-  if (action === 'register' || action === 'login') {
-    let profile = state.profiles.find((p) => p.id === Number(data.id))
-    if (action === 'register') {
-      const name = data.name.trim()
-      if (!name || name.length > 30) throw Error('Введите псевдоним')
-      if (state.profiles.some((p) => p.name.toLowerCase() === name.toLowerCase()))
-        throw Error('Этот профиль уже существует. Выберите его при входе.')
-      const id = state.profiles.length + 1
-      profile = { id, name, email: 'visitor' + id + '@example.test', role: 'customer' }
-      state.profiles.push(profile)
-    }
-    if (!profile) throw Error('Выберите профиль')
-    state.active = profile.id
-    save()
-    return profile
-  }
-  if (!user) throw Error('Войдите в профиль')
+  if (!user) throw Error('Войдите в аккаунт')
   if (action === 'admin/orders') {
-    if (user.role !== 'admin') throw Error('Выберите профиль администратора')
+    if (user.role !== 'admin') throw Error('Нужны права администратора')
     return state.orders
   }
   if (action === 'orders') {
@@ -79,7 +132,7 @@ export function request(action, data) {
     save()
     return { id, products: products() }
   }
-  if (user.role !== 'admin') throw Error('Выберите профиль администратора')
+  if (user.role !== 'admin') throw Error('Нужны права администратора')
   const { id, price, stock, status } = data
   if (action === 'goods') {
     if (

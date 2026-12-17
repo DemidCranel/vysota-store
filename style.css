@@ -611,13 +611,39 @@ dialog > .row .square {
 dialog .pill {
   width: 100%;
 }
-dialog select {
-  width: 100%;
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  margin-top: 6px;
-  padding: 12px;
-  font-size: 16px;
+.transfer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.transfer input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+}
+form[data-form="register"] {
+  gap: 13px;
+}
+form[data-form="register"] small {
+  font-weight: 500;
+  color: #62625f;
+}
+@media (max-height: 760px) {
+  dialog:has(form[data-form="register"]) {
+    padding-block: 16px;
+  }
+  dialog:has(form[data-form="register"]) > .row {
+    margin-bottom: 10px;
+  }
+  form[data-form="register"] {
+    gap: 9px;
+  }
+  form[data-form="register"] input:not([type="checkbox"]) {
+    padding-block: 10px;
+    margin-top: 3px;
+  }
 }
 .detail {
   height: min(280px, 32vh);
