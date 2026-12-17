@@ -3,6 +3,67 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { orderCsv } from '../public/order-export.js'
+import { previousName, request } from '../public/demo.js'
+
+test('Профиль покупателя на GitHub Pages, перенос старых данных и повторный вход', async (t) => {
+  function storage() {
+    const values = new Map()
+    return {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => values.delete(key),
+    }
+  }
+  const local = storage()
+  for (const [name, value] of [
+    ['localStorage', local],
+    ['sessionStorage', storage()],
+  ]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { value, configurable: true })
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original)
+      else delete globalThis[name]
+    })
+  }
+  const key = 'vysota.demo.v1'
+  local.setItem(
+    key,
+    JSON.stringify({
+      active: 3,
+      profiles: [{ id: 3, name: 'Турист', role: 'customer' }],
+      orders: [{ id: 7, user: 3 }],
+      goods: [],
+    }),
+  )
+  assert.equal(request('shop').user, null)
+  assert.equal(previousName(), 'Турист')
+  const form = {
+    name: 'Анна',
+    email: 'Anna@example.org',
+    password: 'unique-test-password',
+    transfer: true,
+    role: 'admin',
+  }
+  const buyer = await request('register', form)
+  assert.equal(buyer.role, 'customer')
+  assert.equal(buyer.email, 'anna@example.org')
+  assert.equal(buyer.hash, undefined)
+  assert.equal(previousName(), undefined)
+  assert.equal(local.getItem(key).includes(form.password), false)
+  assert.equal(request('orders')[0].id, 7)
+  assert.throws(() => request('admin/orders'))
+  request('logout')
+  assert.equal(request('shop').user, null)
+  await assert.rejects(request('login', { ...form, password: 'wrong-password' }))
+  await assert.rejects(request('register', { ...form, email: buyer.email }))
+  const other = await request('register', { ...form, email: 'other@example.org' })
+  assert.notEqual(other.id, buyer.id)
+  assert.deepEqual(request('orders'), [])
+  request('logout')
+  assert.deepEqual(await request('login', form), buyer)
+  assert.equal(request('orders')[0].id, 7)
+})
 
 test('Регистрация, роли, заказы и остатки', async (t) => {
   const server = spawn(process.execPath, ['server.js'], {

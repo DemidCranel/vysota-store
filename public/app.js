@@ -1,7 +1,7 @@
 import { activeOrders, downloadOrders, pickupPoint } from './order-export.js'
 
 const $ = (s) => document.querySelector(s)
-const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js') : null
+const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=2') : null
 const main = $('main'),
   dialog = $('dialog')
 const money = (n) => n.toLocaleString('ru-RU') + ' ₽'
@@ -271,33 +271,17 @@ function find() {
 }
 function auth(register = false, checkout = false) {
   pendingCheckout = checkout
-  if (demo) {
-    const fields = register
-      ? '<label>Псевдоним<input name="name" required maxlength="30" autocomplete="off" placeholder="Например, Турист"></label>'
-      : `<label>Учебный профиль<select name="id">${demo
-          .profiles()
-          .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
-          .join('')}</select></label>`
-    popup(
-      register ? 'Регистрация' : 'Вход',
-      `
-      <p>Учебный магазин. Профили и заказы хранятся только в этом браузере. Используйте вымышленные данные.</p>
-      <form data-form="${register ? 'register' : 'login'}">
-        ${fields}
-        <div class="error" role="alert"></div>
-        <button class="pill">${register ? 'Создать профиль' : 'Войти'}</button>
-      </form>
-      <button data-do="${register ? 'login' : 'register'}" class="switch">${register ? 'Выбрать профиль' : 'Создать профиль'}</button>`,
-    )
-    return
-  }
+  const previous = register && demo?.previousName()
   popup(
     register ? 'Регистрация' : 'Вход',
-    `${checkout ? '<p>Войдите или создайте аккаунт для оформления заказа.</p>' : ''}
- <form data-form="${register ? 'register' : 'login'}">
+    `${checkout && !register ? '<p>Войдите или создайте аккаунт для оформления заказа.</p>' : ''}
+ <form method="dialog" data-form="${register ? 'register' : 'login'}">
  ${register ? '<label>Имя<input required name="name" maxlength="60" autocomplete="name"></label>' : ''}
  <label>Электронная почта<input type="email" name="email" required maxlength="120" autocomplete="email" placeholder="mail@example.ru"></label>
  <label>Пароль<input name="password" type="password" autocomplete="${register ? 'new' : 'current'}-password" minlength="8" maxlength="128" required placeholder="От 8 символов"></label>
+ ${register ? '<label>Повторите пароль<input name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>' : ''}
+ ${previous ? `<label class="transfer"><input type="checkbox" name="transfer">Перенести заказы и избранное из профиля «${esc(previous)}»</label>` : ''}
+ ${register && demo ? '<small>Аккаунт сохранится в этом браузере. Используйте отдельный пароль.</small>' : ''}
  <div class="error" role="alert"></div>
  <button class="pill">${register ? 'Зарегистрироваться' : 'Войти'}</button>
  </form>
@@ -480,7 +464,7 @@ document.addEventListener('click', async (e) => {
       case 'about':
         popup(
           'О магазине',
-          `<p>«Высота» — магазин снаряжения для походов и кемпинга. Здесь можно собрать комплект и для прогулки по лесу, и для многодневного маршрута.</p><h3>Как получить заказ</h3><p>${pickup}</p><p>Это учебная витрина. Адрес условный, заказы не отправляются.</p>${catalogLink}`,
+          `<p>«Высота» — магазин снаряжения для походов и кемпинга. Здесь можно собрать комплект и для прогулки по лесу, и для многодневного маршрута.</p><h3>Как получить заказ</h3><p>${pickup}</p><p>Адрес указан для примера. Оплата и отправка заказов отключены.</p>${catalogLink}`,
         )
         break
       case 'cart':
@@ -522,6 +506,9 @@ document.addEventListener('click', async (e) => {
     notify(e.message)
   }
 })
+dialog.addEventListener('close', () => {
+  if (!dialog.open) dialog.replaceChildren()
+})
 dialog.addEventListener('click', (e) => {
   const box = dialog.getBoundingClientRect()
   if (
@@ -545,6 +532,11 @@ document.addEventListener('submit', async (e) => {
     }
     if (action === 'checkout') basket(true)
     if (['login', 'register'].includes(action)) {
+      if (action === 'register' && data.password !== data.confirmation) {
+        form.elements.confirmation.focus()
+        throw Error('Пароли не совпадают')
+      }
+      delete data.confirmation
       const guestKey = storageKey()
       user = await api(action, data)
       const guest = { cart, favs }
