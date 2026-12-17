@@ -54,8 +54,9 @@ async function simulateRealtime(context) {
 }
 
 async function run(browser, mode) {
+  const cloud = ['cloud', 'server-cloud', 'live'].includes(mode)
   const server =
-    mode === 'server' &&
+    (mode === 'server' || mode === 'server-cloud') &&
     spawn(process.execPath, ['server.js'], {
       env: { ...process.env, DB_PATH: ':memory:', PORT: 0, ADMIN_PASSWORD: 'test-password' },
     })
@@ -73,8 +74,53 @@ async function run(browser, mode) {
         }),
       )
     const realtime = mode === 'sdk' && (await simulateRealtime(context))
+    let joined = 0,
+      accepted = 0,
+      received = 0
+    if (cloud) {
+      for (const ctx of new Set([context, otherContext])) {
+        await ctx.addInitScript(() => {
+          window.addEventListener('storage', (e) => e.stopImmediatePropagation(), true)
+          window.EventSource = class {
+            close() {}
+          }
+        })
+      }
+      adminContext.on('response', (response) => {
+        if (!response.url().includes('/realtime/v1/api/broadcast/')) return
+        console.log('Broadcast HTTP', response.status())
+        if (response.status() === 202) accepted++
+      })
+    } else if (!realtime) {
+      // Offline tests must exercise the local transports without contacting Supabase.
+      for (const ctx of new Set([context, adminContext, otherContext])) {
+        await ctx.route('**/supabase-config.js*', (r) =>
+          r.fulfill({
+            contentType: 'text/javascript',
+            body: "export const projectUrl='',publishableKey=''",
+          }),
+        )
+      }
+    }
     async function open(ctx) {
       const page = await ctx.newPage()
+      if (cloud)
+        page.on('websocket', (ws) => {
+          if (!ws.url().includes('/realtime/v1/websocket')) return
+          ws.on('socketerror', () => console.log('Realtime connection error'))
+          ws.on('framereceived', ({ payload }) => {
+            const frame = payload.toString()
+            if (
+              frame.includes('phx_reply') &&
+              frame.includes('orders:') &&
+              frame.includes('"ok"')
+            ) {
+              joined++
+              console.log('Channel acknowledged')
+            }
+            if (frame.includes('status-changed')) received++
+          })
+        })
       page.setDefaultTimeout(7000)
       page.on('pageerror', (e) => errors.push(e.message))
       await page.goto(url)
@@ -124,6 +170,7 @@ async function run(browser, mode) {
       await admin.locator('select[data-id="2"]').getAttribute('data-topic'),
     )
     if (realtime) await waitFor(() => realtime.listeners.size === 2)
+    if (cloud) await waitFor(() => joined >= 2)
     for (const status of ['В сборке', 'Готов к выдаче', 'Выдан']) {
       await select.selectOption(status)
       await buyer.getByText(status, { exact: true }).waitFor()
@@ -131,6 +178,10 @@ async function run(browser, mode) {
       assert.equal(await other.locator('[data-status]').innerText(), 'Новый')
     }
     assert.equal(await buyer.locator('.pickup').count(), 0)
+    if (cloud) {
+      await waitFor(() => accepted === 3 && received === 3)
+      console.log('3 broadcasts received via Supabase with storage events and SSE disabled')
+    }
     assert.equal(await other.locator('.pickup').count(), 1)
     await other.click('[data-do="logout"]')
     await other.waitForSelector('.hero')
@@ -152,14 +203,18 @@ async function run(browser, mode) {
   }
 }
 async function waitFor(condition) {
-  for (let i = 0; i < 80 && !condition(); i++)
+  for (let i = 0; i < 200 && !condition(); i++)
     await new Promise((resolve) => setTimeout(resolve, 50))
   assert.ok(condition())
 }
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome' })
   try {
-    for (const mode of process.argv.includes('--live') ? ['live'] : ['server', 'pages', 'sdk'])
+    for (const mode of process.argv.includes('--live')
+      ? ['live']
+      : process.argv.includes('--cloud')
+        ? ['cloud', 'server-cloud']
+        : ['server', 'pages', 'sdk'])
       await run(browser, mode)
   } finally {
     await browser.close()
