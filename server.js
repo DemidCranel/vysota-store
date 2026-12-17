@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { mkdirSync } from 'node:fs'
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -234,6 +235,23 @@ const server = createServer(async (req, res) => {
     )
   }
 })
-server.listen(Number(process.env.PORT ?? 4178), '127.0.0.1', () =>
-  console.log('http://127.0.0.1:' + server.address().port),
-)
+const autoOpen = process.argv.includes('--open') && process.platform === 'win32'
+let port = Number(process.env.PORT ?? 4178)
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE' && autoOpen && port !== 0) {
+    port = 0
+    server.listen(port, '127.0.0.1')
+    return
+  }
+  throw err
+})
+server.once('listening', () => {
+  const url = 'http://127.0.0.1:' + server.address().port
+  console.log(url)
+  if (autoOpen && !process.env.VYSOTA_NO_BROWSER) {
+    const browser = spawn('explorer.exe', [url], { stdio: 'ignore', windowsHide: true })
+    browser.on('error', () => console.log('Open in browser: ' + url))
+    browser.unref()
+  }
+})
+server.listen(port, '127.0.0.1')
