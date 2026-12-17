@@ -21,6 +21,7 @@ function cell(value) {
 }
 
 export function orderCsv(orders, products) {
+  const hasImports = activeOrders(orders).some(order => order.legacy_id)
   const categories = new Map(products.map((p) => [p.id, p.category]))
   const rows = [
     [
@@ -47,6 +48,7 @@ export function orderCsv(orders, products) {
       'Цена без скидки, ₽',
       'Скидка, %',
       'Скидка по позиции, ₽',
+      ...(hasImports ? ['Прежний номер заказа из браузера'] : []),
     ],
   ]
   for (const order of activeOrders(orders)) {
@@ -77,6 +79,7 @@ export function orderCsv(orders, products) {
         item.basePrice,
         item.discount,
         item.basePrice == null ? '' : (item.basePrice - item.price) * item.qty,
+        ...(hasImports ? [order.legacy_id || ''] : []),
       ])
     })
   }

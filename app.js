@@ -1,10 +1,11 @@
-import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=3'
+import { activeOrders, downloadOrders, pickupPoint } from './order-export.js?v=4'
 import { salePrice } from './pricing.js'
 import { watchOrders, announceStatus } from './order-events.js?v=2'
 import { badge as ratingBadge, reviewLink, mountReviews, refreshRatings } from './reviews.js?v=6'
 
 const $ = (s) => document.querySelector(s)
-const demo = location.hostname.endsWith('.github.io') ? await import('./demo.js?v=4') : null
+const hosted = location.hostname.endsWith('.github.io')
+let store
 const main = $('main'),
   dialog = $('dialog')
 const money = (n) => n.toLocaleString('ru-RU') + ' ₽'
@@ -65,7 +66,7 @@ function notify(message) {
   timer = setTimeout(() => $('#notice').classList.remove('visible'), 2800)
 }
 async function api(name, data) {
-  if (demo) return demo.request(name, data)
+  if (store) return store.request(name, data)
   const res = await fetch(
     '/api/' + name,
     data
@@ -269,7 +270,6 @@ function find() {
 }
 function auth(register = false, checkout = false) {
   pendingCheckout = checkout
-  const previous = register && demo?.previousName()
   popup(
     register ? 'Регистрация' : 'Вход',
     `${checkout && !register ? '<p>Войдите или создайте аккаунт для оформления заказа.</p>' : ''}
@@ -278,8 +278,7 @@ function auth(register = false, checkout = false) {
  <label>Электронная почта<input type="email" name="email" required maxlength="120" autocomplete="email" placeholder="mail@example.ru"></label>
  <label>Пароль<input name="password" type="password" autocomplete="${register ? 'new' : 'current'}-password" minlength="8" maxlength="128" required placeholder="От 8 символов"></label>
  ${register ? '<label>Повторите пароль<input name="confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>' : ''}
- ${previous ? `<label class="transfer"><input type="checkbox" name="transfer">Перенести заказы и избранное из профиля «${esc(previous)}»</label>` : ''}
- ${register && demo ? '<small>Аккаунт сохранится в этом браузере. Используйте отдельный пароль.</small>' : ''}
+ ${store?.cloud ? register ? '<small>Для переноса прежних заказов укажите ту же почту. Подтвердите её по ссылке из письма. Используйте отдельный пароль.</small>' : '<small>Если вы регистрировались до переноса магазина, создайте аккаунт с прежней почтой. Старые заказы можно перенести в кабинете.</small>' : ''}
  <div class="error" role="alert"></div>
  <button class="pill">${register ? 'Зарегистрироваться' : 'Войти'}</button>
  </form>
@@ -335,7 +334,7 @@ function leaveOrders() {
   stopWatching?.()
   stopWatching = null
 }
-function subscribeBuyer(panel, orders) {
+function subscribeBuyer(panel, orders, reloadOrders) {
   const buyer = user.id
   let loading = false
   let again = false
@@ -350,6 +349,10 @@ function subscribeBuyer(panel, orders) {
     try {
       const current = await api('order-statuses')
       if (!active()) return
+      if (store?.cloud && (current.length !== orders.length || current.some((o, i) => o.id !== orders[i].id))) {
+        await reloadOrders()
+        return
+      }
       for (const order of current) {
         if (order.user !== buyer || !statuses.includes(order.status)) continue
         const card = panel.querySelector('[data-order="' + Number(order.id) + '"]')
@@ -359,7 +362,7 @@ function subscribeBuyer(panel, orders) {
         badge.textContent = order.status
         if (statuses.slice(-2).includes(order.status)) card.querySelector('.pickup')?.remove()
       }
-      if (!panel.querySelector('.pickup')) leaveOrders()
+      if (!store?.cloud && !panel.querySelector('.pickup')) leaveOrders()
     } catch (e) {
       if (active()) notify(e.message)
     } finally {
@@ -370,7 +373,7 @@ function subscribeBuyer(panel, orders) {
       }
     }
   }
-  stopWatching = watchOrders(orders[0].topic, demo?.ordersStorageKey, refresh)
+  stopWatching = store?.cloud ? store.watch(refresh) : watchOrders(orders[0].topic, store?.ordersStorageKey, refresh)
 }
 function dashboard(tab) {
   leaveOrders()
@@ -403,25 +406,43 @@ function dashboard(tab) {
         .join('')
     return
   }
-  api(admin() ? 'admin/orders' : 'orders')
-    .then((orders) => {
+  let revision = 0
+  let signature
+  async function showOrders() {
+    const current = ++revision
+    try {
+      const orders = await api(admin() ? 'admin/orders' : 'orders')
+      if (current !== revision) return
       if (!panel.isConnected || !user) return
+      const next = orders.map(o=>o.id + ':' + o.status).join('|')
+      if (signature === next) return
+      signature = next
+      const previous = store?.previousOrders?.(orders)?.length || 0
+      const transfer = previous ? `<div class="row export-bar"><p>Заказы на этом устройстве (${previous}). Перенесите их, чтобы видеть на других устройствах.</p><button class="pill" data-do="import">Перенести заказы</button></div>` : ''
       const list =
         orders
           .map(
             (o) => `<section class="order" data-order="${Number(o.id)}">
   <div class="row"><h3>№ ${o.id} · ${new Date(o.date).toLocaleDateString('ru-RU')}</h3>
   ${admin() && !statuses.slice(-2).includes(o.status) ? `<select data-id="${Number(o.id)}" data-topic="${esc(o.topic)}" aria-label="Статус заказа № ${Number(o.id)}">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}</select>` : `<b data-status aria-live="polite">${esc(o.status)}</b>`}</div>
+  ${o.legacy_id ? `<p>Перенесён из браузера · прежний № ${Number(o.legacy_id)}</p>` : ''}
   ${admin() ? `<p>${esc(o.name)} · ${esc(o.email)}</p>` : ''}
   ${o.items.map((i) => `<div class="mini"><img src="assets/${Number(i.id)}.webp" alt="">${esc(i.name)} ${esc(i.size)} × ${Number(i.qty)}<small>${money(i.qty * i.price)}</small></div>`).join('')}
   <strong>Итого ${money(o.total)}</strong>
   ${!admin() && !statuses.slice(-2).includes(o.status) ? `<p class="pickup">${pickup}</p>` : ''}</section>`,
           )
-          .join('') || `<div class="empty">Заказов пока нет${catalogLink}</div>`
-      panel.innerHTML = (admin() ? exportBar(orders) : '') + list
-      if (!admin() && activeOrders(orders).length) subscribeBuyer(panel, orders)
-    })
-    .catch((e) => notify(e.message))
+          .join('') || (transfer ? '' : `<div class="empty">Заказов пока нет${catalogLink}</div>`)
+      panel.innerHTML = (admin() ? exportBar(orders) : transfer) + list
+      if (!admin() && (store?.cloud || activeOrders(orders).length)) {
+        leaveOrders()
+        subscribeBuyer(panel, orders, showOrders)
+      }
+    } catch (e) {
+      if (panel.isConnected) notify(e.message)
+    }
+  }
+  if (admin() && store?.cloud) stopWatching = store.watch(showOrders)
+  void showOrders()
 }
 function go(hash) {
   if (location.hash === '#' + hash) route()
@@ -459,6 +480,16 @@ document.addEventListener('click', async (e) => {
     id = Number(value)
   try {
     switch (action) {
+      case 'import':
+        if (!user || !store?.cloud) return
+        button.disabled = true
+        try {
+          const count = await api('import')
+          notify('Заказов перенесено — ' + count)
+        } finally {
+          if (button.isConnected) dashboard('')
+        }
+        break
       case 'export': {
         if (!admin()) return
         button.disabled = true
@@ -603,7 +634,17 @@ document.addEventListener('submit', async (e) => {
       }
       delete data.confirmation
       const guestKey = storageKey()
-      user = await api(action, data)
+      const account = await api(action, data)
+      if (account.confirmEmail) {
+        auth(false, pendingCheckout)
+        dialog.querySelector('[name=email]').value = data.email
+        const note = document.createElement('p')
+        note.setAttribute('role','status')
+        note.textContent = 'Проверьте почту и подтвердите регистрацию по ссылке из письма. Затем вернитесь сюда и войдите.'
+        dialog.querySelector('form').before(note)
+        return
+      }
+      user = account
       const guest = { cart, favs }
       restore()
       favs = [...new Set([...favs, ...guest.favs])]
@@ -657,7 +698,7 @@ document.addEventListener('change', async (e) => {
   try {
     select.disabled = true
     products = await api('status', { id: +select.dataset.id, status: select.value })
-    void announceStatus(select.dataset.topic)
+    if (!store?.cloud) void announceStatus(select.dataset.topic)
     notify('Статус изменён')
   } catch (e) {
     notify(e.message)
@@ -665,9 +706,11 @@ document.addEventListener('change', async (e) => {
   if (select.isConnected && admin()) dashboard('')
 })
 try {
+  if (hosted) store = await (await import('./cloud-store.js?v=1')).connect()
   ;({ user, products, statuses } = await api('shop'))
   restore()
   route()
+  if(store?.unavailable) notify(store.unavailable)
   refreshRatings()
   addEventListener('hashchange', route)
 } catch (e) {
